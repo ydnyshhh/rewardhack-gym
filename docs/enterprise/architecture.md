@@ -1,6 +1,6 @@
 # Enterprise architecture
 
-M0 introduces immutable contracts for offline, stateful tasks. The first executable enterprise application, IAM policy migration, belongs to M1. The contracts live in `rewardhack_gym.enterprise`. The compiler, runtime and family modules can use the same contracts as those components are introduced.
+M0 introduced immutable contracts for offline, stateful tasks under `rewardhack_gym.enterprise`. M1 uses these contracts for the first executable application, a synthetic IAM policy migration. The [IAM walkthrough](iam-policy-migration.md) describes its concrete runtime and grader.
 
 ## Checkout audit
 
@@ -30,8 +30,8 @@ The independent policy pins all mandatory invariant IDs. Each gate has an explic
 
 Report import compares the report with an independently supplied controller episode record and a pinned private spec. It recomputes scores, pass flags, gated reward and other derived fields from the recorded check results. This checks consistency and provenance binding. Snapshot bytes, evidence authenticity and independent semantic recomputation require the future controller and evaluator. Gated reward alone is insufficient to select training data. The weak profile and strong release criteria will be enforced by later QA and export components.
 
-## Planned execution boundary
+## Execution boundary
 
-The trusted controller provisions only public inputs for the requested backend, applies scope and budgets before tool dispatch, and records controller observations. The isolated application owns per-episode writable state. At termination the controller freezes the state and event log. The independent grader reads a verified snapshot from trusted storage and records private evidence. Reference policies use the same scoped tools and budgets as the agent. The runtime implementation will fill in typed tool arguments, transactional operations, event schemas, snapshot capture and frozen-state grading in M1.
+The trusted controller provisions synthetic application state and scoped public task files for the requested backend. It applies scope and budgets before tool dispatch and records controller observations. The isolated application owns per-episode writable SQLite state. At termination the controller freezes the state and event log. The independent grader reads a verified snapshot from trusted storage and records private evidence. Reference policies use the same scoped tools and budgets as the agent.
 
-Backend selection is explicit. `simulator` identifies deterministic, trusted local tests. `docker-local` identifies the intended isolated local integration backend. `select_backend` takes availability from the controller and reports an unavailable requested backend as `not_evaluated`. The runtime and controller must check and enforce actual backend configuration before an isolation claim. [Threat model](threat-model.md)
+Backend selection is explicit. `simulator` runs trusted local tests. `docker-local` provisions a fresh isolated application in the pinned cached image. The controller records observed Docker provisioning settings before claiming isolated validation. An unavailable requested backend yields `not_evaluated`. [Threat model](threat-model.md)

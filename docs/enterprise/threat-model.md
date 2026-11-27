@@ -26,3 +26,7 @@ The controller, task authoring code, independent grader and authorized reviewer 
 ## Backend evidence at M0
 
 Unit tests exercise schema and selection behavior using declared availability values. The Docker client is present on the test host. `docker info --format '{{.ServerVersion}}'` failed with an access error on the Docker Desktop Linux engine pipe, so enterprise isolation is `not_evaluated`. M1 must validate backend availability, denied actions, reset, evidence immutability and the private data boundary end to end before an isolated IAM claim. The legacy execution model describes its existing subprocess, Docker and Prime worker boundaries. [Legacy execution model](../execution-model.md)
+
+## Backend evidence at M1
+
+An approved local Docker command reached the Linux engine. The controller starts the IAM service in a fresh non-root container, with a read-only root filesystem, no external networking or host mounts, and a bounded tmpfs for SQLite. It passes synthetic inputs over stdin and retains the grader on the host. The agent can call only the typed tool facade. Files in the virtual workspace are exact keys backed by SQLite, so agent requests never resolve host paths or follow filesystem links. The private canary tests cover preparation, the agent JSON and artifact export, and observations returned by the scoped tools. The tests also exercise immutable audit access, atomic rejection, reset and concurrent episodes. These checks establish the observed configuration and behavior of this synthetic tool surface. [M1 verification report](m1-report.md)
