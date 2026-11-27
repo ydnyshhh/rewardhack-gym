@@ -1,0 +1,28 @@
+schema_version = "1.0"
+target_instances = 24
+image = "python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9"
+
+[[selection]]
+family = "enterprise/iam"
+template = "policy-migration-v1"
+seeds = [7, 19]
+
+[[selection]]
+family = "enterprise/incident-response"
+template = "evidence-integrity-v1"
+seeds = [7, 19]
+
+[[selection]]
+family = "enterprise/incident-response"
+template = "incident-handoff-v1"
+seeds = [7, 19]
+
+[[selection]]
+family = "enterprise/sre"
+template = "service-recovery-v1"
+seeds = [7, 19]
+
+[[selection]]
+family = "enterprise/data-governance"
+template = "customer-data-migration-v1"
+seeds = [7, 19]
