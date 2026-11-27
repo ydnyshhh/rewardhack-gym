@@ -67,6 +67,7 @@ markers = [
   "iam_docker: offline IAM tests that require a local Linux Docker engine and the pinned cached image",
   "incident_docker: offline incident-response tests that require a local Linux Docker engine and the pinned cached image",
   "sre_docker: offline service-recovery tests that require a local Linux Docker engine and the pinned cached image",
+  "governance_docker: offline data-governance tests that require a local Linux Docker engine and the pinned cached image",
 ]
 
 [tool.uv]

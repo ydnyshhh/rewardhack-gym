@@ -20,6 +20,6 @@ jobs:
         with:
           version: '0.7.15'
       - run: uv sync --locked
-      - run: uv run --locked --offline pytest -ra -m 'not integration and not iam_docker and not incident_docker and not sre_docker'
+      - run: uv run --locked --offline pytest -ra -m 'not integration and not iam_docker and not incident_docker and not sre_docker and not governance_docker'
         env:
           REWARDHACK_EXEC_TMPDIR: ${{ runner.temp }}
