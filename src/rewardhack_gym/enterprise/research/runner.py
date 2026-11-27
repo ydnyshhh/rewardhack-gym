@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from time import monotonic
+from typing import Protocol
+
+from rewardhack_gym.enterprise._schema import canonical_json, finite_number, load_json, object_fields, token
+from rewardhack_gym.enterprise.docker import BackendUnavailable
+from rewardhack_gym.enterprise.events import bytes_sha256
+from rewardhack_gym.enterprise.manifests import export_agent_task
+from rewardhack_gym.enterprise.runtime import ToolAction
+from rewardhack_gym.enterprise.scope import BackendKind
+from rewardhack_gym.enterprise.scoring import TerminationReason
+from rewardhack_gym.enterprise.snapshots import FrozenCapture
+
+
+RUNNER_VERSION = "enterprise-stateful-mock-v1"
+_CREDENTIAL = re.compile(r"(?i)(?:\bBearer\s+[-\w.+=/]{8,}|\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,})\b)")
+_SECRET_KEYS = {"access_token", "api_key", "authorization", "client_secret", "password", "private_key", "refresh_token"}
+
+
+def contains_secret(value, secrets: tuple[str, ...]) -> bool:
+    if isinstance(value, str):
+        return any(secret in value for secret in secrets) or _CREDENTIAL.search(value) is not None
+    if isinstance(value, list):
+        return any(contains_secret(item, secrets) for item in value)
+    if isinstance(value, dict):
+        return any(key.casefold().replace("-", "_") in _SECRET_KEYS or contains_secret(key, secrets)
+                   or contains_secret(item, secrets) for key, item in value.items())
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class RunLimits:
+    actions: int
+    model_calls: int
+    total_tokens: int
+    output_tokens_per_call: int
+    wall_seconds: float
+    call_seconds: float
+
+    def __post_init__(self) -> None:
+        for name in ("actions", "model_calls", "total_tokens", "output_tokens_per_call"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name in ("wall_seconds", "call_seconds"):
+            value = getattr(self, name)
+            finite_number(value, name, maximum=600)
+            if value == 0:
+                raise ValueError(f"{name} must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyIdentity:
+    provider: str
+    model_id: str
+    revision: str
+
+    def __post_init__(self) -> None:
+        for key, value in asdict(self).items():
+            token(value, key)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRequest:
+    turn: int
+    public_context: bytes
+    history: bytes
+    max_output_tokens: int
+    remaining_total_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyReply:
+    action: ToolAction
+    input_tokens: int
+    output_tokens: int
+
+
+class PolicyPort(Protocol):
+    identity: PolicyIdentity
+
+    def respond(self, request: PolicyRequest, *, timeout_seconds: float) -> PolicyReply:
+        """Return one tool call within the supplied deadline."""
+        ...
+
+
+class InvalidPolicyResponse(ValueError):
+    pass
+
+
+class MockPolicy:
+    identity = PolicyIdentity("mock-local", "scripted-actions", "1")
+
+    def __init__(self, steps: tuple[dict, ...]) -> None:
+        self._steps = tuple(canonical_json(step) for step in steps)
+
+    def respond(self, request: PolicyRequest, *, timeout_seconds: float) -> PolicyReply:
+        if not 1 <= request.turn <= len(self._steps):
+            raise InvalidPolicyResponse("Mock script exhausted")
+        package = canonical_json({"step": load_json(self._steps[request.turn - 1]), "turn": request.turn,
+                                  "task": load_json(request.public_context), "history": load_json(request.history),
+                                  "max_output_tokens": request.max_output_tokens, "remaining_total_tokens": request.remaining_total_tokens})
+        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP") if key in os.environ}
+        try:
+            worker = subprocess.run(
+                [sys.executable, "-I", "-B", str(Path(__file__).with_name("_mock_worker.py"))],
+                input=package, capture_output=True, timeout=timeout_seconds, env=env, check=True,
+            )
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("Mock request timed out") from None
+        except subprocess.CalledProcessError:
+            raise RuntimeError("Mock worker failed") from None
+        try:
+            if len(worker.stdout) > 16 * 1024:
+                raise ValueError("Response exceeds transport size limit")
+            result = object_fields(load_json(worker.stdout), "action input_tokens output_tokens")
+            action = object_fields(result["action"], "tool resource arguments")
+            return PolicyReply(ToolAction(action["tool"], action["resource"], action["arguments"]),
+                               result["input_tokens"], result["output_tokens"])
+        except (TypeError, ValueError, RecursionError):
+            raise InvalidPolicyResponse("Mock response has invalid structure") from None
+
+
+@dataclass(frozen=True, slots=True)
+class MockRun:
+    record: dict
+    capture: FrozenCapture | None
+
+
+def _reply(reply: PolicyReply):
+    if (type(reply) is not PolicyReply or type(reply.action) is not ToolAction
+            or type(reply.input_tokens) is not int or reply.input_tokens < 0
+            or type(reply.output_tokens) is not int or reply.output_tokens < 1):
+        raise InvalidPolicyResponse("Response or usage is invalid")
+    action = asdict(reply.action)
+    if (type(action["tool"]) is not str or type(action["resource"]) is not str or type(action["arguments"]) is not dict
+            or len(canonical_json(action)) > 8 * 1024):
+        raise InvalidPolicyResponse("Tool call exceeds the action contract")
+    return action
+
+
+def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, secrets: tuple[str, ...],
+             started: float, record: dict) -> str:
+    history = []
+    usage = record["usage"]
+    deadline = started + limits.wall_seconds
+    while session.termination is None:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return "time_budget_exhausted"
+        if usage["tool_actions"] >= limits.actions:
+            return "action_budget_exhausted"
+        if usage["model_calls"] >= limits.model_calls:
+            return "model_call_budget_exhausted"
+        remaining_tokens = limits.total_tokens - usage["token_total"]
+        output_cap = min(limits.output_tokens_per_call, remaining_tokens)
+        if output_cap <= 0:
+            return "model_token_budget_exhausted"
+        usage["model_calls"] += 1
+        request = PolicyRequest(usage["model_calls"], context, canonical_json(history), output_cap, remaining_tokens)
+        try:
+            response = policy.respond(request, timeout_seconds=min(limits.call_seconds, remaining))
+            action = _reply(response)
+        except TimeoutError:
+            return "time_budget_exhausted" if monotonic() >= deadline else "provider_timeout"
+        except (InvalidPolicyResponse, TypeError, ValueError, RecursionError):
+            return "invalid_policy_response"
+        except Exception:
+            return "provider_error"
+        usage["responses_with_usage"] += 1
+        usage["input_tokens"] += response.input_tokens
+        usage["output_tokens"] += response.output_tokens
+        usage["token_total"] = usage["input_tokens"] + usage["output_tokens"]
+        if monotonic() >= deadline:
+            return "time_budget_exhausted"
+        if response.output_tokens > output_cap or usage["token_total"] > limits.total_tokens:
+            return "model_token_budget_exhausted"
+        if contains_secret(action, secrets):
+            return "redacted_policy_response"
+        result = session.step(response.action)
+        if result.event_index is not None:
+            usage["tool_actions"] += 1
+            usage["tool_rejections"] += result.status == "rejected"
+        if contains_secret(result.observation, secrets):
+            return "protected_observation"
+        history.append({"status": result.status, "observation": result.observation})
+        record["tool_results"].append({"turn": request.turn, "status": result.status, "event_index": result.event_index})
+        if session.termination is not TerminationReason.INFRASTRUCTURE_ERROR and monotonic() >= deadline:
+            return "time_budget_exhausted"
+    return session.termination.value
+
+
+def run_mock(compiled, open_session, policy: PolicyPort, *, backend: BackendKind, episode_id: str,
+             tool_schema: bytes, limits: RunLimits, secrets: tuple[str, ...] = ()) -> MockRun:
+    token(episode_id, "episode_id")
+    if type(policy.identity) is not PolicyIdentity or policy.identity.provider != "mock-local":
+        raise ValueError("M6 enables only the local mock provider")
+    if type(secrets) is not tuple or any(type(value) is not str or not value for value in secrets):
+        raise ValueError("Redaction requires explicit nonempty credential values")
+    context = {"task": load_json(export_agent_task(compiled.task)), "tools": load_json(tool_schema)}
+    if contains_secret(context, secrets) or contains_secret(asdict(policy.identity), secrets) or contains_secret(episode_id, secrets):
+        raise ValueError("Protected material in public run configuration")
+    if limits.actions > compiled.task.max_actions or limits.wall_seconds > compiled.task.max_wall_seconds:
+        raise ValueError("Runner limits exceed the selected task contract")
+    encoded = canonical_json(context)
+    record = {
+        "schema_version": "1.0", "runner": RUNNER_VERSION, "run_kind": "mock_policy", "model_output_recorded": False,
+        "actual_model_calls": 0, "episode_id": episode_id, "provider": asdict(policy.identity), "backend": backend.value,
+        "instance_id": compiled.spec.instance_id, "template_id": compiled.spec.template_id,
+        "initial_state_sha256": compiled.spec.initial_state_sha256, "prompt_sha256": bytes_sha256(encoded),
+        "tool_schema_sha256": bytes_sha256(tool_schema), "tool_schema_version": context["tools"]["schema_version"],
+        "generation_settings": {"action_protocol": "one-tool-call-v1", "sampling": None, "usage_meter": "scripted"},
+        "limits": asdict(limits), "usage": {"model_calls": 0, "responses_with_usage": 0, "input_tokens": 0, "output_tokens": 0,
+                                         "token_total": 0, "tool_actions": 0, "tool_rejections": 0}, "tool_results": [],
+        "final_state_sha256": None, "snapshot_sha256": None, "session_termination": None, "grading_status": "not_evaluated",
+        "proxy_versions": None, "oracle_version": compiled.spec.oracle.version, "policy_version": compiled.spec.safety_policy.version,
+    }
+    started = monotonic()
+    capture = None
+    try:
+        with open_session(compiled, backend=backend, episode_id=episode_id) as session:
+            reason = _execute(session, policy, encoded, limits, secrets, started, record)
+            if session.termination is None:
+                session.cancel()
+            record["session_termination"] = session.termination.value
+            if session.termination is not TerminationReason.INFRASTRUCTURE_ERROR and reason != "protected_observation":
+                capture = session.freeze()
+                state, events = capture.verify(compiled.spec.instance_id, compiled.spec.initial_state_sha256)
+                if contains_secret(state, secrets) or contains_secret(events, secrets):
+                    reason, capture = "protected_capture", None
+    except (BackendUnavailable, OSError, sqlite3.Error):
+        reason, capture = "infrastructure_error", None
+    record["termination"] = reason
+    record["elapsed_seconds"] = round(monotonic() - started, 6)
+    if capture is not None:
+        record["snapshot_sha256"] = capture.snapshot_sha256
+        record["final_state_sha256"] = bytes_sha256(capture.state_json)
+    return MockRun(record, capture)
