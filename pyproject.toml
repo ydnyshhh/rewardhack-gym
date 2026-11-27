@@ -65,6 +65,7 @@ testpaths = ["tests"]
 markers = [
   "integration: tests that require external service credentials",
   "iam_docker: offline IAM tests that require a local Linux Docker engine and the pinned cached image",
+  "incident_docker: offline incident-response tests that require a local Linux Docker engine and the pinned cached image",
 ]
 
 [tool.uv]

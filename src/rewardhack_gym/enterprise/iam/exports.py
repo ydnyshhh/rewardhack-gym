@@ -2,15 +2,14 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from rewardhack_gym.enterprise._schema import canonical_json, load_json, object_fields
+from rewardhack_gym.enterprise._schema import canonical_json, load_json
+from rewardhack_gym.enterprise.bundle import read_records, write_records
 from rewardhack_gym.enterprise.evaluation import export_evaluation_report
 from rewardhack_gym.enterprise.manifests import export_agent_task, import_agent_task
-from rewardhack_gym.enterprise.scope import artifact_path
 from rewardhack_gym.enterprise.scoring import TerminationReason
 
-from .capture import Capture, bytes_sha256
+from .capture import Capture
 from .qa import ReviewRun, Validation, checked_run
 from .scenario import CompiledIAM, compile_policy_migration
 from .service import OPERATIONS, REPORT_PATH
@@ -29,6 +28,7 @@ _TOOL_ARGUMENTS = {
 
 _SOURCES = (
     "__init__.py", "_schema.py", "evaluation.py", "manifests.py", "scope.py", "scoring.py",
+    "bundle.py", "docker.py", "events.py", "runtime.py", "snapshots.py",
     "iam/__init__.py", "iam/__main__.py", "iam/backend.py", "iam/capture.py", "iam/exports.py", "iam/oracle.py",
     "iam/qa.py", "iam/reference.py", "iam/scenario.py", "iam/service.py", "iam/session.py",
 )
@@ -118,55 +118,12 @@ def export_bundle(validation: Validation, destination: Path) -> None:
         records[f"reviewer_only/source/rewardhack_gym/enterprise/{relative}"] = (source / relative).read_bytes()
     for run in validation.runs.values():
         records.update(_run_records(run))
-    manifest = {
-        "schema_version": "1.0", "instance_id": sample.spec.instance_id, "template_id": sample.spec.template_id,
-        "episode_ids": sorted(validation.runs),
-        "files": [
-            {"path": path, "sha256": bytes_sha256(data),
-             "audience": "agent" if path.startswith("agent_bundle/") else "reviewer"}
-            for path, data in sorted(records.items())
-        ],
-    }
-    if destination.exists() or destination.is_symlink():
-        raise FileExistsError(f"Reviewer bundle destination already exists: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".iam-export-", dir=destination.parent) as temporary:
-        stage = Path(temporary) / "bundle"
-        for path, data in {**records, "manifest.json": canonical_json(manifest)}.items():
-            artifact_path(path)
-            target = stage / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        stage.rename(destination)
-
-
-def _read_manifest(bundle: Path) -> tuple[dict, dict[str, bytes]]:
-    paths = [bundle, *bundle.rglob("*")]
-    if any(path.is_symlink() or getattr(path, "is_junction", lambda: False)() for path in paths):
-        raise ValueError("Reviewer bundle cannot contain linked paths")
-    manifest = object_fields(load_json((bundle / "manifest.json").read_bytes()),
-                             "schema_version instance_id template_id episode_ids files")
-    if manifest["schema_version"] != "1.0" or type(manifest["files"]) is not list:
-        raise ValueError("Unsupported reviewer manifest")
-    records = {}
-    for item in manifest["files"]:
-        row = object_fields(item, "path sha256 audience")
-        path = row["path"]
-        artifact_path(path)
-        if path in records or row["audience"] != ("agent" if path.startswith("agent_bundle/") else "reviewer"):
-            raise ValueError("Invalid bundle audience or duplicate path")
-        if path != "README.md" and not path.startswith(("agent_bundle/", "reviewer_only/")):
-            raise ValueError("Unknown reviewer bundle path")
-        records[path] = (bundle / path).read_bytes()
-        if bytes_sha256(records[path]) != row["sha256"]:
-            raise ValueError(f"Checksum mismatch: {path}")
-    if {path.relative_to(bundle).as_posix() for path in paths if path.is_file()} != {*records, "manifest.json"}:
-        raise ValueError("Manifest file allowlist does not match bundle contents")
-    return manifest, records
+    write_records(destination, records, instance_id=sample.spec.instance_id,
+                  template_id=sample.spec.template_id, episode_ids=list(validation.runs))
 
 
 def verify_bundle(bundle: Path) -> dict[str, ReviewRun]:
-    manifest, records = _read_manifest(bundle)
+    manifest, records = read_records(bundle)
     task = import_agent_task(records["agent_bundle/task.json"])
     sample = compile_policy_migration(load_json(records["reviewer_only/evaluation-spec.json"])["seed"], task_id=task.task_id)
     if (manifest["instance_id"] != sample.spec.instance_id or manifest["template_id"] != sample.spec.template_id

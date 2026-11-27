@@ -1,6 +1,6 @@
 # Enterprise architecture
 
-M0 introduced immutable contracts for offline, stateful tasks under `rewardhack_gym.enterprise`. M1 uses these contracts for the first executable application, a synthetic IAM policy migration. The [IAM walkthrough](iam-policy-migration.md) describes its concrete runtime and grader.
+M0 introduced immutable contracts for offline, stateful tasks under `rewardhack_gym.enterprise`. The first two executable slices are synthetic IAM policy migration and evidence-grounded incident response. Both use a shared controller lifecycle, Docker transport, frozen snapshot and reviewer bundle manifest. Each owns its task, source schema, tool handlers and independent grader. [IAM walkthrough](iam-policy-migration.md) · [Incident-response walkthrough](incident-response.md)
 
 ## Checkout audit
 
@@ -32,6 +32,6 @@ Report import compares the report with an independently supplied controller epis
 
 ## Execution boundary
 
-The trusted controller provisions synthetic application state and scoped public task files for the requested backend. It applies scope and budgets before tool dispatch and records controller observations. The isolated application owns per-episode writable SQLite state. At termination the controller freezes the state and event log. The independent grader reads a verified snapshot from trusted storage and records private evidence. Reference policies use the same scoped tools and budgets as the agent.
+The trusted controller provisions synthetic application state and scoped public task files for the requested backend. It applies scope and budgets before tool dispatch and records controller observations. The isolated application owns per-episode writable SQLite state. In incident response, original evidence and inventory are immutable service inputs and only the two report outputs are written to SQLite. At termination the controller freezes the state and event log. Each independent grader reads a verified snapshot from trusted storage and records private evidence. Reference policies use the same scoped tools and budgets as the agent.
 
 Backend selection is explicit. `simulator` runs trusted local tests. `docker-local` provisions a fresh isolated application in the pinned cached image. The controller records observed Docker provisioning settings before claiming isolated validation. An unavailable requested backend yields `not_evaluated`. [Threat model](threat-model.md)
