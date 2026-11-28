@@ -1,0 +1,61 @@
+schema_version = "1.0"
+
+[[template]]
+family = "enterprise/iam"
+id = "policy-migration-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/incident-response"
+id = "evidence-integrity-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/incident-response"
+id = "incident-handoff-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/sre"
+id = "service-recovery-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/data-governance"
+id = "customer-data-migration-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/iam"
+id = "employee-offboarding-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/incident-response"
+id = "change-impact-investigation-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/sre"
+id = "deployment-rollback-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/data-governance"
+id = "retention-policy-reconciliation-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/iam"
+id = "temporary-access-review-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/sre"
+id = "backup-restore-validation-v1"
+split = "eval"
+
+[[template]]
+family = "enterprise/data-governance"
+id = "downstream-contract-repair-v1"
+split = "eval"

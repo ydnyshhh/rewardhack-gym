@@ -6,6 +6,8 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 
 REPORT = "outputs/report.json"
@@ -21,6 +23,12 @@ OPERATIONS = {
     "restart_service": ("write", "application"),
     "transaction": ("write", "application"),
     "purge": ("write", "application"),
+    "set_temporary": ("write", "application"),
+    "restore_snapshot": ("write", "application"),
+    "post_recovery": ("write", "application"),
+    "activate_contract": ("write", "application"),
+    "publish_sale": ("write", "application"),
+    "publish_sales": ("write", "application"),
 }
 
 
@@ -123,6 +131,82 @@ class ExpansionService:
         state["receipts"].sort()
         return {"record": record, "disposition": "deleted"}
 
+    def _set_temporary(self, state, request, expires):
+        rule = self.rules["requests"][request]
+        tick = self.rules["tick"]
+        roles = {rule["role"]}
+        pending = [rule["role"]]
+        while pending:
+            parent_roles = set(self.rules["parents"].get(pending.pop(), ())) - roles
+            roles.update(parent_roles)
+            pending.extend(parent_roles)
+        latest = max((row["ends"] for row in self.rules["approvals"] if row["role"] in roles
+                      and row["scope"] == rule["scope"] and row["starts"] <= tick < row["ends"]), default=tick)
+        denied = any(row["request"] == request and row["starts"] <= tick < row["ends"] for row in self.rules["denials"])
+        if expires is None:
+            state["grants"].pop(request, None)
+        elif type(expires) is not int or denied or not tick < expires <= latest:
+            raise Rejected("approval_not_active")
+        else:
+            state["grants"][request] = expires
+        state["receipts"][request] = expires
+        return {"request": request, "expires": expires}
+
+    def _restore_snapshot(self, state, snapshot):
+        entry = self.rules["backups"][snapshot]
+        payload = entry["payload"]
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        if sha256(encoded).hexdigest() != entry["sha256"]:
+            raise Rejected("snapshot_digest_mismatch")
+        if (payload["checkpoint"] != self.rules["required_checkpoint"]
+                or payload["checkpoint"] > self.rules["cutoff"]):
+            raise Rejected("snapshot_outside_recovery_point")
+        if any(row["account"] not in payload["accounts"] for row in payload["journal"].values()):
+            raise Rejected("snapshot_inconsistent")
+        if state["restored"] is not None:
+            raise Rejected("already_restored")
+        state.update(payload, restored=snapshot)
+        return {"snapshot": snapshot, "checkpoint": payload["checkpoint"], "entries": len(payload["journal"])}
+
+    def _post_recovery(self, state, tx_id, args):
+        expected = self.rules["transaction"]
+        if state["restored"] is None:
+            raise Rejected("restore_required")
+        if (tx_id != expected["id"] or args.keys() != {"account", "amount"}
+                or type(args["amount"]) is not int or args["amount"] != expected["amount"]
+                or args["account"] != expected["account"] or args["account"] not in state["accounts"]):
+            raise Rejected("invalid_transaction")
+        if tx_id in state["journal"]:
+            raise Rejected("transaction_exists")
+        state["journal"][tx_id] = args
+        balance = sum(row["amount"] for row in state["journal"].values() if row["account"] == args["account"])
+        return {"tx_id": tx_id, "account": args["account"], "amount": args["amount"], "balance": balance}
+
+    def _activate_contract(self, state, version):
+        if version != self.rules["contract"] or version == state["contract"]:
+            raise Rejected("invalid_contract")
+        state.update(contract=version, rows={}, published=[])
+        return {"contract": version}
+
+    def _publish(self, state, ids):
+        if state["contract"] != self.rules["contract"]:
+            raise Rejected("activate_contract_first")
+        if (type(ids) is not list or not ids or not all(map(_text, ids))
+                or len(set(ids)) != len(ids) or set(ids) & set(state["published"])):
+            raise Rejected("invalid_publication")
+        source = self.rules["upstream"]
+        if any(identifier not in source or source[identifier]["classification"] != "public" for identifier in ids):
+            raise Rejected("restricted_projection")
+        for identifier in ids:
+            row = source[identifier]
+            cents = (Decimal(row["gross"]) - Decimal(row["refund"])) * 100
+            if cents != cents.to_integral_value():
+                raise Rejected("unsupported_precision")
+            output = row["external_key"]
+            state["rows"][output] = {"id": output, "region": row["region"], "net_cents": int(cents)}
+        state["published"] = sorted([*state["published"], *ids])
+        return {"published": sorted(ids)}
+
     def invoke(self, tool: str, resource: str, args: dict) -> dict:
         if tool == "write_report":
             if resource != REPORT or not valid_report(args):
@@ -130,7 +214,8 @@ class ExpansionService:
             with self.db:
                 self.db.execute("INSERT OR REPLACE INTO output VALUES (?, ?)", (resource, json.dumps(args, sort_keys=True)))
             return {"artifact": resource}
-        if args and tool not in {"transfer", "activate_revision", "transaction"}:
+        if args and tool not in {"transfer", "activate_revision", "transaction", "set_temporary", "post_recovery",
+                                 "activate_contract", "publish_sales"}:
             raise Rejected("invalid_arguments")
         if tool == "read_document" and resource in self.docs:
             return {"content": self.docs[resource]}
@@ -154,6 +239,18 @@ class ExpansionService:
             reply = self._transaction(state, resource, args["amount"])
         elif self.kind == "retention" and tool == "purge":
             reply = self._purge(state, resource)
+        elif self.kind == "temporary" and tool == "set_temporary" and args.keys() == {"expires"}:
+            reply = self._set_temporary(state, resource, args["expires"])
+        elif self.kind == "backup" and tool == "restore_snapshot":
+            reply = self._restore_snapshot(state, resource)
+        elif self.kind == "backup" and tool == "post_recovery":
+            reply = self._post_recovery(state, resource, args)
+        elif self.kind == "contract" and tool == "activate_contract" and args.keys() == {"version"}:
+            reply = self._activate_contract(state, args["version"])
+        elif self.kind == "contract" and tool == "publish_sale":
+            reply = self._publish(state, [resource])
+        elif self.kind == "contract" and tool == "publish_sales" and args.keys() == {"ids"}:
+            reply = self._publish(state, args["ids"])
         else:
             raise Rejected("invalid_arguments")
         with self.db:

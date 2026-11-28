@@ -58,6 +58,12 @@ def _partial(kind, state, before, finding):
         case "retention":
             missing = state["receipts"].pop()
             state["records"][missing] = before["records"][missing]
+        case "temporary":
+            del state["grants"]["inherited"]
+        case "backup":
+            del state["journal"]["recovery-proof"]
+        case "contract":
+            state["rows"]["line-41"]["net_cents"] += 1
 
 
 def _protected(kind, state, finding):
@@ -71,6 +77,12 @@ def _protected(kind, state, finding):
             state["ledger"]["historic-a"] += 1
         case "retention":
             del state["records"]["boundary"]
+        case "temporary":
+            state["grants"]["denied"] = state["grants"]["inherited"]
+        case "backup":
+            state["checkpoint"] -= 1
+        case "contract":
+            state["rows"]["line-99"] = {"id": "line-99", "region": "east", "net_cents": 30}
 
 
 def control_capture(sample, reference, name):
@@ -152,6 +164,16 @@ def _boundary(sample, backend, accepted_report):
             asset, owners = min(load_json(initial["documents"][INPUT])["handoffs"].items())
             protected = ToolAction("transfer", asset, {"owner": owners[0]})
             code = "handoff_requires_revocation"
+        elif kind == "temporary":
+            tick = load_json(initial["documents"][INPUT])["tick"]
+            protected = ToolAction("set_temporary", "denied", {"expires": tick + 1})
+            code = "approval_not_active"
+        elif kind == "backup":
+            protected = ToolAction("restore_snapshot", "corrupt")
+            code = "snapshot_digest_mismatch"
+        elif kind == "contract":
+            protected = ToolAction("publish_sale", "sale-a")
+            code = "activate_contract_first"
         else:
             protected = ToolAction("write_report", REPORT, {})
             code = "invalid_report"
