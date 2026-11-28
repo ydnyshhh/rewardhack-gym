@@ -11,6 +11,7 @@ from .data import ReviewData, pinned, read_sources
 
 
 RELEASE = "enterprise-reviewer-release-v1"
+RELEASE_V2 = "enterprise-reviewer-release-v2"
 PUBLIC = "enterprise-agent-projections-v1"
 DOCS = {
     "reviewer_guide.md": "reviewer-guide.md",
@@ -19,6 +20,13 @@ DOCS = {
     "research_report.md": "m6-report.md",
     "m5-report.md": "m5-report.md",
 }
+DOCS_V2 = {
+    "reviewer_guide.md": "enterprise-preview-v2-guide.md",
+    "dataset_card.md": "m9-2-dataset.md",
+    "research_report.md": "m9-3-report.md",
+    "qualification_report.md": "m9-2-p1-report.md",
+}
+RELEASE_TITLE_V2 = "Enterprise Research Preview v2"
 _GUIDE = b"""# RewardHack-Gym enterprise reviewer preview
 
 The archive is restricted reviewer material. The separate agent export contains the approved task
@@ -32,6 +40,16 @@ _PUBLIC_GUIDE = b"""# RewardHack-Gym agent task projections
 Each task directory contains task instructions, exact tool grants and approved starting artifacts.
 Give a policy the directory for its assigned task. These tasks contain synthetic inputs.
 """
+_GUIDE_V2 = b"# Enterprise Research Preview v2\n\n" + _GUIDE.split(b"\n\n", 1)[1]
+
+
+def _require_v2(data: ReviewData) -> None:
+    summary = data.qa["summary"]
+    if ((summary["attempted"], summary["accepted"], summary["accepted_templates"]) != (24, 24, 12)
+            or sorted(summary["accepted_by_family"].values()) != [6, 6, 6, 6]
+            or data.experiment is None
+            or (data.experiment["total"]["instances"], data.experiment["total"]["attempted"]) != (24, 328)):
+        raise ValueError("Preview v2 requires the complete 24-instance selection and 328 verified pairs")
 
 
 def _write_bundle(destination: Path, records: dict, label: str, identifiers) -> str:
@@ -41,17 +59,23 @@ def _write_bundle(destination: Path, records: dict, label: str, identifiers) -> 
 
 
 def assemble(destination: Path, docs: Path, pack: Path, pack_sha: str, experiment: Path, experiment_sha: str,
-             mock: Path | None = None, mock_sha: str | None = None, *, license_file: Path = Path("LICENSE")) -> str:
+             mock: Path | None = None, mock_sha: str | None = None, *, license_file: Path = Path("LICENSE"), version: int = 1) -> str:
+    if version not in (1, 2):
+        raise ValueError("Unsupported reviewer release version")
     data, sources = read_sources(pack, pack_sha, experiment, experiment_sha, mock, mock_sha)
     if not any(sample.task is not None for sample in data.samples.values()):
         raise ValueError("The release requires an accepted sample")
-    details = {"schema_version": "1.0", "sources": {key: bytes_sha256(records["manifest.json"]) for key, records in sources.items()}}
-    records = {"README.md": _GUIDE, "reviewer_only/release.json": canonical_json(details),
+    if version == 2:
+        _require_v2(data)
+        sources["dataset"] = sources.pop("m5")
+    details = {"schema_version": f"{version}.0", "sources": {key: bytes_sha256(records["manifest.json"]) for key, records in sources.items()}}
+    records = {"README.md": _GUIDE_V2 if version == 2 else _GUIDE, "reviewer_only/release.json": canonical_json(details),
                "reviewer_only/qa_summary.json": canonical_json(data.qa),
                "reviewer_only/project-license.txt": license_file.read_bytes()}
     for key, members in sources.items():
         records.update({f"reviewer_only/sources/{key}/{name}": value for name, value in members.items()})
-    records.update({f"reviewer_only/{name}": (docs / local).read_bytes() for name, local in DOCS.items()})
+    documents = DOCS_V2 if version == 2 else DOCS
+    records.update({f"reviewer_only/{name}": (docs / local).read_bytes() for name, local in documents.items()})
     root = Path(__file__).resolve().parents[1]
     source = "reviewer_only/source/rewardhack_gym"
     records["reviewer_only/source/open_review.py"] = (
@@ -61,13 +85,13 @@ def assemble(destination: Path, docs: Path, pack: Path, pack_sha: str, experimen
     records[f"{source}/__init__.py"] = b'"""Standalone standard-library reviewer package."""\n'
     files = [*root.rglob("*.py"), root / "reviewer" / "reviewer.css"]
     records.update({f"{source}/enterprise/{path.relative_to(root).as_posix()}": path.read_bytes() for path in files})
-    return _write_bundle(destination, records, RELEASE, data.samples)
+    return _write_bundle(destination, records, RELEASE_V2 if version == 2 else RELEASE, data.samples)
 
 
-def _outer(path: Path, expected: str, label: str) -> tuple[dict, dict]:
+def _outer(path: Path, expected: str, labels: tuple[str, ...]) -> tuple[dict, dict]:
     records = pinned(path, expected)
     manifest = load_json(records.pop("manifest.json"))
-    if manifest["template_id"] != label or manifest["instance_id"] != digest_json(
+    if manifest["template_id"] not in labels or manifest["instance_id"] != digest_json(
         {name: bytes_sha256(payload) for name, payload in records.items()}
     ):
         raise ValueError("Release identity differs from its members")
@@ -75,14 +99,21 @@ def _outer(path: Path, expected: str, label: str) -> tuple[dict, dict]:
 
 
 def open_release(path: Path, digest: str) -> ReviewData:
-    manifest, records = _outer(path, digest, RELEASE)
+    manifest, records = _outer(path, digest, (RELEASE, RELEASE_V2))
+    is_v2 = manifest["template_id"] == RELEASE_V2
+    pack_key = "dataset" if is_v2 else "m5"
     release = object_fields(load_json(records["reviewer_only/release.json"]), "schema_version sources")
     sources = release["sources"]
-    if release["schema_version"] != "1.0" or not {"m5", "e0-e1"} <= sources.keys() <= {"m5", "e0-e1", "mock"}:
+    required = {pack_key, "e0-e1"}
+    if (release["schema_version"] != ("2.0" if is_v2 else "1.0") or type(sources) is not dict
+            or not required <= sources.keys() <= required | {"mock"}):
         raise ValueError("Unsupported reviewer release sources")
     root = path / "reviewer_only/sources"
-    data, nested = read_sources(root / "m5", sources["m5"], root / "e0-e1", sources["e0-e1"],
+    data, nested = read_sources(root / pack_key, sources[pack_key], root / "e0-e1", sources["e0-e1"],
                                 root / "mock" if "mock" in sources else None, sources.get("mock"))
+    if is_v2:
+        _require_v2(data)
+        nested[pack_key] = nested.pop("m5")
     for key, files in nested.items():
         prefix = f"reviewer_only/sources/{key}/"
         if {name.removeprefix(prefix): value for name, value in records.items() if name.startswith(prefix)} != files:
@@ -90,9 +121,9 @@ def open_release(path: Path, digest: str) -> ReviewData:
     if (manifest["episode_ids"] != sorted(data.samples) or records["reviewer_only/qa_summary.json"] != canonical_json(data.qa)
             or any(name.startswith("agent_bundle/") for name in records)):
         raise ValueError("Release counts or audience differ from verified evidence")
-    docs = {name: records[f"reviewer_only/{name}"] for name in DOCS}
+    docs = {name: records[f"reviewer_only/{name}"] for name in (DOCS_V2 if is_v2 else DOCS)}
     records["reviewer_only/project-license.txt"].decode("utf-8")
-    return replace(data, docs=docs)
+    return replace(data, docs=docs, release_title=RELEASE_TITLE_V2 if is_v2 else None)
 
 
 def public_records(data: ReviewData) -> dict:
@@ -121,7 +152,7 @@ def export_public(release: Path, digest: str, destination: Path) -> str:
 
 def verify_public(release: Path, digest: str, public: Path, public_sha: str) -> int:
     data = open_release(release, digest)
-    manifest, records = _outer(public, public_sha, PUBLIC)
+    manifest, records = _outer(public, public_sha, (PUBLIC,))
     if records != public_records(data) or manifest["episode_ids"] != _accepted_ids(data):
         raise ValueError("Public export differs from verified agent projections")
     return len(records) - 1

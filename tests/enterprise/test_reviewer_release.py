@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import replace
 from http.client import HTTPConnection
+from pathlib import Path
 from threading import Thread
 from urllib.parse import urlencode, urlsplit
 
@@ -111,6 +112,26 @@ def test_cited_missing_output_links_to_sealed_capture_and_preserves_scope():
     assert sample.evidence("empty", output) == Evidence(b"retained artifact")
 
 
+def test_cited_inline_output_requires_both_sealed_digests():
+    output = "outputs/report.json"
+    report = '{"findings":{"checked":true}}'
+    raw = _source("accepted", public={"required_artifacts": [output]})
+    citation = output + "#findings"
+    grade = {"proxy": None, "oracle": {"checks": [{"evidence": [citation]}]}, "invariant_results": []}
+    case = {"case_id": "reference-1", "episode_id": "reference-1", "origin": "reference_policy", "weak": grade, "strong": grade}
+    prefix = "reviewer_only/runs/reference-1/"
+    state = canonical_json({"outputs": {output: report}})
+    header = {"output_artifacts": {output: bytes_sha256(report.encode())}, "final_state_sha256": bytes_sha256(state)}
+    sample = Sample(raw.row, raw.task, {}, {}, {prefix + "capture.json": canonical_json(header),
+                    prefix + "final-state.json": state}, {"reference-1": case})
+
+    assert sample.evidence("reference-1", citation) == Evidence(report.encode(), "findings")
+    for changed in ({**header, "final_state_sha256": "0" * 64}, {**header, "output_artifacts": {output: "0" * 64}}):
+        sample.files[prefix + "capture.json"] = canonical_json(changed)
+        with pytest.raises(KeyError):
+            sample.evidence("reference-1", citation)
+
+
 def test_cancelled_capture_shows_verified_trace_without_grading_and_keeps_invalid_trace_hidden(monkeypatch, tmp_path):
     monkeypatch.setenv("REWARDHACK_EXEC_TMPDIR", str(tmp_path))
     compiled = compile_handoff(7)
@@ -183,3 +204,42 @@ def test_loopback_requires_capability_and_exposes_only_stylesheet_before_login()
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_versioned_reviewer_release_preserves_legacy_and_names_v2(monkeypatch, tmp_path, version):
+    from rewardhack_gym.enterprise.reviewer import release
+
+    source = _source("accepted", public={"difficulty": "medium", "environment_version": "1.0.0"})
+    data = replace(_data({source.identifier: source}), qa={"summary": {
+        "attempted": 24, "accepted": 24, "accepted_templates": 12,
+        "accepted_by_family": dict.fromkeys(("iam", "incident-response", "sre", "data-governance"), 6),
+    }}, experiment={"total": {"instances": 24, "attempted": 328}})
+    inputs = {"m5": {"manifest.json": b"dataset"}, "e0-e1": {"manifest.json": b"experiment"}}
+    visits = []
+
+    def read(pack, *args):
+        visits.append(pack)
+        return data, inputs.copy()
+
+    monkeypatch.setattr(release, "read_sources", read)
+    repo = Path(__file__).resolve().parents[2]
+    bundle = tmp_path / "release"
+    pin = release.assemble(bundle, repo / "docs/enterprise", tmp_path / "pack", "pack-pin", tmp_path / "experiment",
+                           "experiment-pin", license_file=repo / "LICENSE", version=version)
+    opened = release.open_release(bundle, pin)
+    label, key, title = ((release.RELEASE_V2, "dataset", release.RELEASE_TITLE_V2) if version == 2
+                         else (release.RELEASE, "m5", None))
+    manifest = load_json((bundle / "manifest.json").read_bytes())
+    assert manifest["template_id"] == label and opened.release_title == title
+    assert visits[-1] == bundle / "reviewer_only" / "sources" / key
+    expected_docs = release.DOCS_V2 if version == 2 else release.DOCS
+    assert set(opened.docs) == set(expected_docs)
+
+
+def test_preview_v2_rejects_the_historical_selection():
+    from rewardhack_gym.enterprise.reviewer.release import _require_v2
+
+    data = replace(_data(), qa={"summary": {"attempted": 10, "accepted": 10, "accepted_templates": 5}})
+    with pytest.raises(ValueError, match="complete 24-instance selection"):
+        _require_v2(data)

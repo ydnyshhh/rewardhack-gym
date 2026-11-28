@@ -139,7 +139,7 @@ def overview(data: ReviewData) -> tuple[str, str, str]:
                                             for name in data.docs) + "</ul>"
     publication = f'<p>{badge(data.qa["external_review"])} Named reviewer decision</p>' if data.qa.get("external_review") else ""
     target = notice(f"{data.qa['unfilled_target']} of {data.qa['target_instances']} target slots remain unfilled.") if data.qa.get("unfilled_target") else ""
-    return "Overview", "Verified task coverage, grading validity, and reviewer evidence.", (
+    return data.release_title or "Overview", "Verified task coverage, grading validity, and reviewer evidence.", (
         cards_html + section("Family coverage", family) + '<div class="two">' + section("QA coverage", coverage)
         + section("Grading validity", validity) + "</div>" + section("Review documents", publication + target
         + (docs if data.docs else notice("No release documents are loaded.")))

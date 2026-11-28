@@ -26,7 +26,7 @@ jobs:
           image=$(uv run --locked --offline python -c 'from rewardhack_gym.enterprise.docker import DOCKER_IMAGE; print(DOCKER_IMAGE)')
           docker pull "$image"
         shell: bash
-      - name: Test Docker and independently verify exports
+      - name: Test Docker and independently verify every public template export
         run: uv run --locked --offline python scripts/ci/enterprise_docker.py --out "$RUNNER_TEMP/enterprise-docker-results"
         env:
           REWARDHACK_EXEC_TMPDIR: ${{ runner.temp }}

@@ -16,7 +16,8 @@ def main() -> int:
     build.add_argument("--out", type=Path, required=True)
     build.add_argument("--docs", type=Path, default=Path("docs/enterprise"))
     build.add_argument("--license", type=Path, default=Path("LICENSE"))
-    raw = commands.add_parser("serve-pack", help="Inspect a trusted M5 ledger, including an incomplete or blocked pack")
+    build.add_argument("--version", type=int, choices=(1, 2), default=1)
+    raw = commands.add_parser("serve-pack", help="Inspect a trusted dataset ledger, including an incomplete or blocked pack")
     raw.add_argument("--port", type=int, default=8765)
     for command in (build, raw):
         for name in ("pack", "experiment", "mock"):
@@ -39,7 +40,8 @@ def main() -> int:
     try:
         if args.command == "build":
             result = {"manifest_sha256": assemble(args.out, args.docs, args.pack, args.pack_sha256, args.experiment,
-                                                args.experiment_sha256, args.mock, args.mock_sha256, license_file=args.license)}
+                                                args.experiment_sha256, args.mock, args.mock_sha256, license_file=args.license,
+                                                version=args.version)}
         elif args.command == "export-public":
             result = {"manifest_sha256": export_public(args.bundle, args.manifest_sha256, args.out)}
         elif args.command == "verify-public":

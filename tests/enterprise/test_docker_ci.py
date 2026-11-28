@@ -166,3 +166,53 @@ def test_docker_ci_lane_fails_closed_and_drops_diagnostics(monkeypatch, tmp_path
     assert result["status"] == status
     assert (result["passed"], result["skipped"], result["failure"]) == (passed, skipped, failure)
     assert "private fixture" not in (out / "junit-iam_docker.xml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("failed_template", [None, "backup-restore-validation-v1"])
+def test_smoke_requires_every_registered_template(preflight_harness, monkeypatch, tmp_path, failed_template):
+    harness, _ = preflight_harness
+    registry = harness["TEMPLATES"]
+    visited = []
+
+    def replay(template, scratch, repo):
+        visited.append((template.family, template.template_id))
+        return {"status": "failed" if template.template_id == failed_template else "passed"}
+
+    out = tmp_path / "results"
+    monkeypatch.setattr(sys, "argv", ["enterprise_docker.py", "--out", str(out)])
+    monkeypatch.setitem(harness, "_preflight", lambda: {"attempts": [{"reason": None}]})
+    monkeypatch.setitem(harness, "_test_lane", lambda *args: {"status": "passed"})
+    monkeypatch.setitem(harness, "_replay", replay)
+    assert harness["main"]() == int(failed_template is not None)
+    assert visited == sorted(registry)
+    summary = json.loads((out / "summary.json").read_bytes())
+    assert set(summary["replays"]) == {f"{family}/{template}" for family, template in registry}
+
+
+@pytest.mark.parametrize("accepted", [24, 23])
+def test_release_requires_full_acceptance_and_clean_regrade(preflight_harness, monkeypatch, tmp_path, accepted):
+    harness, _ = preflight_harness
+    repo = Path(__file__).resolve().parents[2]
+    verified = []
+
+    def validate(args, **kwargs):
+        assert args[2] == "validate" and args[args.index("--jobs") + 1] == "2"
+        assert Path(args[args.index("--config") + 1]) == harness["RELEASE_PLAN"]
+        report = tmp_path / "release" / "reviewer_only"
+        report.mkdir(parents=True)
+        (report / "qa-summary.json").write_text(json.dumps({"summary": {
+            "attempted": 24, "accepted": accepted, "accepted_templates": 12,
+        }}), encoding="utf-8")
+        return int(accepted != 24)
+
+    def regrade(args, source, scratch, *, timeout):
+        assert args[2] == "verify" and source == tmp_path / "release" / "reviewer_only" / "package"
+        verified.append(source)
+        return 0
+
+    monkeypatch.setitem(harness, "_run", validate)
+    monkeypatch.setitem(harness, "_verify_clean", regrade)
+    result = harness["_release"](tmp_path, repo)
+    assert result["accepted"] == accepted
+    assert result["status"] == ("passed" if accepted == 24 else "failed")
+    assert len(verified) == int(accepted == 24)

@@ -1,5 +1,7 @@
 # Current enterprise research preview
 
+The expanded [Enterprise Research Preview v2](enterprise-preview-v2.md) is a separate local reviewer candidate with 24 instances and 328 offline pairs. This page records the historical 10-instance release and its original pins.
+
 **Release classification** `accepted_for_research`. Named reviewer sign-off is pending.
 The evidence covers **10 accepted instances across five templates and four families**.
 The original dataset, paired records, and mock captures are unchanged in the clarified

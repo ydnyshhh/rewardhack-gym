@@ -77,8 +77,17 @@ class Sample:
                 return Evidence(run[name], fragment)
             if name in (self.task or {}).get("required_artifacts", []):
                 capture = run.get("capture.json")
-                if capture is not None and name not in load_json(capture)["output_artifacts"]:
-                    return Evidence(capture, missing_output=True)
+                if capture is not None:
+                    header = load_json(capture)
+                    expected = header["output_artifacts"].get(name)
+                    if expected is None:
+                        return Evidence(capture, missing_output=True)
+                    state = run.get("final-state.json")
+                    if state is not None and bytes_sha256(state) == header.get("final_state_sha256"):
+                        # Expansion captures retain report text inline rather than as separate bundle members.
+                        output = load_json(state).get("outputs", {}).get(name)
+                        if type(output) is str and bytes_sha256(encoded := output.encode("utf-8")) == expected:
+                            return Evidence(encoded, fragment)
                 raise KeyError(reference)
         else:
             approved = set(self.qualification.get("requirements", {}).values())
@@ -103,6 +112,7 @@ class ReviewData:
     experiment: dict | None
     mock: dict | None
     docs: dict[str, bytes]
+    release_title: str | None = None
 
     @property
     def family_counts(self) -> dict[str, Counter]:

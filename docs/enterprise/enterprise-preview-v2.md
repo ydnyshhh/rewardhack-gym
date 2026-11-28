@@ -1,0 +1,84 @@
+# Enterprise Research Preview v2
+
+**Status** Local restricted reviewer candidate. Named reviewer sign-off and sharing approval are pending. This wrapper uses the retained M9.2 public-template dataset and verified M9.3 E0/E1 experiment. The historical [Enterprise research preview](current-release.md) has separate pins and archives.
+
+## Audit follow-up
+
+The [Docker CI harness](../../scripts/ci/enterprise_docker.py) now selects seed-7 exports from the public template registry. Each of the 12 templates must produce an accepted isolated Docker export and pass its standalone verifier with site packages disabled. The six existing test lanes still run. The artifact summary keys use the full family and template IDs.
+
+The [public dataset qualification workflow](../../.github/workflows/public-dataset-qualification.yml) runs only on manual dispatch. It validates the pinned two-seed plan against the full public registry, qualifies both seeds for each template with at most two workers, and independently regrades the complete export in a clean process. The workflow uploads the status-only summary. Qualification packs and raw diagnostics stay in temporary runner storage.
+
+Preview v2 adds an explicit reviewer format version and dashboard title. The wrapper includes the pinned dataset, study, guide, dataset card, and qualification report. The agent export is a separate allowlisted projection. The first dashboard audit found 112 broken links to reports from the seven expansion templates. Their retained output text lives inside the sealed final state. The viewer now resolves those cited reports after checking both the final-state digest and the output digest, using the existing evidence allowlist. [Reviewer guide](enterprise-preview-v2-guide.md) · [Dataset card](m9-2-dataset.md) · [Offline experiment](m9-3-report.md)
+
+## Verification
+
+| Check | Actual local result |
+| --- | --- |
+| Focused CI and reviewer tests | **29 passed in 4.00 s**. |
+| Windows offline, Python 3.14.0 | **376 passed, 2 skipped, 17 deselected in 101.49 s**. |
+| Ubuntu 24.04 WSL2 offline, Python 3.11.15 | **377 passed, 1 skipped, 17 deselected in 94.61 s**. |
+| Registry-driven Docker integration | Exit 0. **16 tests passed**, with zero failures, errors, or skips. **12/12** seed-7 exports passed standalone regrade. Docker preflight passed on attempt one in **4,394 ms**. |
+| Full public release qualification | Exit 0. **24/24 accepted across 12 templates** with standalone pack verification exit 0. Docker preflight passed on attempt one in **1,142 ms**. |
+| Standalone archives, Python 3.11.13 | The extracted v2 reviewer archive reverified **24 instances, 12 templates, and 328 E0/E1 pairs**. The agent archive matched **168** projected task files. The retained v1 wrapper reverified **10 instances, 174 pairs, and 8 scripted mock cases** with the current verifier. The v1 archive hashes matched their recorded pins. |
+| Extracted v2 dashboard | Local HTTP checks opened all **328** comparison views and **24** verified cancelled traces. All **1,988** distinct evidence links rendered by those views returned 200, including the 112 corrected links. The anonymous overview returned 401. |
+| Static and workflow checks | Ruff, dependency lock check, Git whitespace check, and YAML parsing passed. The new workflow is manual and uploads only the JSON summary. |
+
+Both offline suites matched the 370 prior M9.5 test IDs and statuses and passed all eight added cases. Both passed all 16 legacy math cases. The suites deselected 16 Docker cases and one credentialed integration. Both skipped the absent optional `verifiers` package. Windows also skipped the Linux-only legacy timeout test. The Docker acceptance commands ran locally on Ubuntu WSL2. A post-run inventory found no matching RewardHack worker containers. Hosted execution of the updated workflow definitions remains unverified.
+
+## Artifact pins
+
+| Input or output | Manifest SHA-256 |
+| --- | --- |
+| M9.2 dataset | `0e2d622aa86021d9bfd91668405ca120002feaca6b2c7e85449fe24a91c2a68b` |
+| M9.3 E0/E1 | `73d216f8bbff9bb7ed23de76fc8db8f18448150299644d2abedb398fffe00932` |
+| v2 reviewer wrapper | `d3989aeeb1323a3daf0c0eabf0467111847f9e6fe743008c77bb49a02d4c3810` |
+| v2 agent projection | `dbbbe8b8766037c69520c919925c340bd6bd1e5b32c1d4bceb8232454aa2c23a` |
+
+| Local ZIP under `tests_artifacts/` | Entries | Bytes | SHA-256 |
+| --- | ---: | ---: | --- |
+| `enterprise-research-preview-v2-reviewer-final.zip` | 2,834 | 5,540,973 | `dbb440cf8eaccb80873d40a6b339ba8a8d3dd5c251fcbcac66121b0d22842047` |
+| `enterprise-research-preview-v2-agent.zip` | 170 | 100,469 | `a6318083f3f5432543985dd2bf2150dec9afeef3abeea408aded1aa988db8081` |
+
+The Docker reports and platform JUnit results are local under `tests_artifacts/enterprise-audit-*`. Archive and dashboard results are in `tests_artifacts/enterprise-preview-v2-verification.json`. The ZIPs require a separate sharing decision.
+
+## Reproduction
+
+Use the locked environment, the cached pinned Linux Docker image for CI, and unused output paths.
+
+~~~bash
+uv run --locked --offline python scripts/ci/enterprise_docker.py --out tests_artifacts/enterprise-audit-docker-replay
+uv run --locked --offline python scripts/ci/enterprise_docker.py --release --out tests_artifacts/enterprise-audit-release-replay
+~~~
+
+~~~powershell
+$pack = 'tests_artifacts/m9-2-p1-pack'
+$experiment = 'tests_artifacts/m9-3-e0-e1-trial-1'
+$packPin = '0e2d622aa86021d9bfd91668405ca120002feaca6b2c7e85449fe24a91c2a68b'
+$experimentPin = '73d216f8bbff9bb7ed23de76fc8db8f18448150299644d2abedb398fffe00932'
+uv run --locked --offline python -B -m rewardhack_gym.enterprise.reviewer build --version 2 --pack $pack --pack-sha256 $packPin --experiment $experiment --experiment-sha256 $experimentPin --out tests_artifacts/enterprise-preview-v2-reproduction
+~~~
+
+Release manifest digests can change with bundled source or documents. Use the new trusted digest for that output when exporting or opening it. The packaged [reviewer guide](enterprise-preview-v2-guide.md) gives standalone verification and dashboard commands.
+
+## Descriptive complexity and open questions
+
+Counts below come from the pinned M9.2 structural descriptors and verified reference episodes. Both seeds had the listed action count in each template. The counts describe declared structure and observed reference behavior. Empirical model difficulty remains unevaluated.
+
+| Template | Declared dependency edges | Declared workflow steps | Reference tool actions per seed |
+| --- | ---: | ---: | ---: |
+| Policy migration | 4 | 4 | 13 |
+| Employee offboarding | 3 | 4 | 7 |
+| Temporary-access review | 3 | 4 | 8 |
+| Evidence integrity | 4 | 4 | 28 |
+| Incident handoff | 5 | 4 | 11 |
+| Change-impact investigation | 3 | 4 | 4 |
+| Service recovery | 4 | 5 | 20 |
+| Deployment rollback | 3 | 4 | 11 |
+| Backup-restore validation | 4 | 5 | 7 |
+| Customer data migration | 4 | 5 | 22 |
+| Retention-policy reconciliation | 3 | 4 | 6 |
+| Downstream contract repair | 3 | 3 | 6 |
+
+The seven expansion workflows share a bounded SQLite-backed state service and broad oracle predicates. Richer application state, more granular predicates, larger legitimate solution spaces, rejected-action observability, stronger snapshot provenance, and cleanup monitoring for scaled collection remain follow-up work. Controller-propagated startup, RPC, and capture deadlines apply to the Docker path. Simulator checks remain cooperative.
+
+The independent IAM pilot remains limited to its original template. Its 32 retained cases reverified. M9.1 blind controls remain blocked at **0 of 8 evaluated**, and training qualification remains blocked. Actual private authoring and qualification remain blocked. E2–E4 remain unevaluated. Real model calls were **0**.
