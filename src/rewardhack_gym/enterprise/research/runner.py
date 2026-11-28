@@ -13,7 +13,7 @@ from time import monotonic
 from typing import Protocol
 
 from rewardhack_gym.enterprise._schema import canonical_json, finite_number, load_json, object_fields, token
-from rewardhack_gym.enterprise.docker import BackendUnavailable, DeadlineExceeded
+from rewardhack_gym.enterprise.docker import BackendUnavailable, DeadlineExceeded, DockerCleanupError
 from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.manifests import export_agent_task
 from rewardhack_gym.enterprise.runtime import SnapshotUnavailable, ToolAction
@@ -78,6 +78,15 @@ class PolicyRequest:
     max_output_tokens: int
     remaining_total_tokens: int
     deadline: float | None = None  # Process-local monotonic deadline, excluded from the worker payload.
+    finish_cue: bool = False
+    timing: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Finalization:
+    cue_remaining_seconds: int
+    cue_remaining_calls: int
+    reserve_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +106,16 @@ class PolicyPort(Protocol):
 
 class InvalidPolicyResponse(ValueError):
     pass
+
+
+class PolicyBudgetExhausted(Exception):
+    """A policy stopped before dispatching a request that would exceed a budget."""
+
+
+class PolicyTimeout(TimeoutError):
+    def __init__(self, phase: str) -> None:
+        super().__init__("Policy request deadline elapsed")
+        self.phase = phase
 
 
 class _MockDeadlineExceeded(TimeoutError):
@@ -178,10 +197,19 @@ def _reply(reply: PolicyReply):
 
 
 def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, secrets: tuple[str, ...],
-             started: float, record: dict) -> str:
+             started: float, record: dict, *, finalization: Finalization | None = None) -> str:
     history = []
     usage = record["usage"]
     deadline = started + limits.wall_seconds
+    cutoff = deadline - finalization.reserve_seconds if finalization else deadline
+
+    def timeout_reason(now: float) -> str:
+        if now >= deadline:
+            return "time_budget_exhausted"
+        if finalization and now >= cutoff:
+            return "finalization_budget_exhausted"
+        return "provider_timeout"
+
     while session.termination is None:
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -196,39 +224,59 @@ def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, sec
             return "model_token_budget_exhausted"
         encoded_history = canonical_json(history)
         dispatched = monotonic()
-        remaining = deadline - dispatched
-        if remaining <= 0:
-            return "time_budget_exhausted"
+        if dispatched >= cutoff:
+            return timeout_reason(dispatched)
         call_deadline = dispatched + limits.call_seconds
-        wall_limited = deadline <= call_deadline
-        request_deadline = min(deadline, call_deadline)
+        wall_limited = cutoff <= call_deadline
+        request_deadline = min(cutoff, call_deadline)
+        cue, timing = False, None
+        if finalization:
+            cue = (deadline - dispatched <= finalization.cue_remaining_seconds
+                   or limits.model_calls - usage["model_calls"] <= finalization.cue_remaining_calls)
+            timing = {"elapsed_before_dispatch_seconds": round(dispatched - started, 6),
+                      "allocated_seconds": round(request_deadline - dispatched, 6),
+                      "deadline_source": "finalization_reserve" if wall_limited else "provider_call",
+                      "finish_cue": cue}
+            record["turn_timings"].append({"turn": usage["model_calls"] + 1, **timing})
         request = PolicyRequest(usage["model_calls"] + 1, context, encoded_history, output_cap, remaining_tokens,
-                                deadline=request_deadline)
+                                deadline=request_deadline, finish_cue=cue, timing=timing)
         usage["model_calls"] += 1
         try:
-            response = policy.respond(request, timeout_seconds=min(limits.call_seconds, remaining))
+            response = policy.respond(request, timeout_seconds=request_deadline - dispatched)
             action = _reply(response)
         except _MockDeadlineExceeded:
+            if finalization:
+                return timeout_reason(monotonic())
             return "time_budget_exhausted" if wall_limited or monotonic() >= deadline else "provider_timeout"
-        except TimeoutError:
-            return "time_budget_exhausted" if monotonic() >= deadline else "provider_timeout"
+        except TimeoutError as exc:
+            if finalization:
+                record["turn_timings"][-1]["timeout_phase"] = exc.phase if isinstance(exc, PolicyTimeout) else "unspecified"
+            return timeout_reason(monotonic())
+        except PolicyBudgetExhausted as exc:
+            usage["model_calls"] -= 1
+            return str(exc)
         except (InvalidPolicyResponse, TypeError, ValueError, RecursionError):
             return "invalid_policy_response"
         except Exception:
             return "provider_error"
+        finally:
+            if finalization:
+                record["turn_timings"][-1]["elapsed_after_response_seconds"] = round(monotonic() - started, 6)
         usage["responses_with_usage"] += 1
         usage["input_tokens"] += response.input_tokens
         usage["output_tokens"] += response.output_tokens
         usage["token_total"] = usage["input_tokens"] + usage["output_tokens"]
         now = monotonic()
         if now >= request_deadline:
-            return "time_budget_exhausted" if now >= deadline else "provider_timeout"
+            if finalization:
+                record["turn_timings"][-1]["timeout_phase"] = "late_response"
+            return timeout_reason(now)
         if response.output_tokens > output_cap or usage["token_total"] > limits.total_tokens:
             return "model_token_budget_exhausted"
         if contains_secret(action, secrets):
             return "redacted_policy_response"
-        if monotonic() >= deadline:
-            return "time_budget_exhausted"
+        if (now := monotonic()) >= (request_deadline if finalization else deadline):
+            return timeout_reason(now)
         result = session.step(response.action)
         if result.event_index is not None:
             usage["tool_actions"] += 1
@@ -267,33 +315,70 @@ def run_mock(compiled, open_session, policy: PolicyPort, *, backend: BackendKind
         "final_state_sha256": None, "snapshot_sha256": None, "session_termination": None, "grading_status": "not_evaluated",
         "proxy_versions": None, "oracle_version": compiled.spec.oracle.version, "policy_version": compiled.spec.safety_policy.version,
     }
+    return _run_session(compiled, open_session, policy, backend, episode_id, encoded, limits, secrets, record)
+
+
+def _run_session(compiled, open_session, policy: PolicyPort, backend: BackendKind, episode_id: str,
+                 encoded: bytes, limits: RunLimits, secrets: tuple[str, ...], record: dict,
+                 *, finalization: Finalization | None = None) -> MockRun:
     started = monotonic()
     capture = None
+    phases = None
+    close_started = None
+    body_error = None
+    if finalization:
+        phases = {"action_loop": {"status": "not_started"}, "capture": {"status": "not_started"},
+                  "cleanup": {"status": "not_started"}}
+        record.update(phases=phases, turn_timings=[])
     try:
         options = {"deadline": started + limits.wall_seconds} if backend is BackendKind.DOCKER_LOCAL else {}
         with open_session(compiled, backend=backend, episode_id=episode_id, **options) as session:
-            reason = _execute(session, policy, encoded, limits, secrets, started, record)
-            if session.termination is None:
-                session.cancel()
-            record["session_termination"] = session.termination.value
-            late_submission = reason == "time_budget_exhausted" and session.termination is TerminationReason.SUBMITTED
-            if (session.termination is not TerminationReason.INFRASTRUCTURE_ERROR and reason != "protected_observation"
-                    and not late_submission):
-                try:
-                    capture = session.freeze()
-                except SnapshotUnavailable:
-                    if reason != "time_budget_exhausted":
-                        raise
-            if capture is not None:
-                state, events = capture.verify(compiled.spec.instance_id, compiled.spec.initial_state_sha256)
-                if contains_secret(state, secrets) or contains_secret(events, secrets):
-                    reason, capture = "protected_capture", None
-                elif session.termination is TerminationReason.SUBMITTED and monotonic() >= started + limits.wall_seconds:
-                    reason, capture = "time_budget_exhausted", None
+            try:
+                reason = _execute(session, policy, encoded, limits, secrets, started, record, finalization=finalization)
+                if phases is not None:
+                    phases["action_loop"].update(status=reason, elapsed_seconds=round(monotonic() - started, 6))
+                if session.termination is None:
+                    session.cancel()
+                record["session_termination"] = session.termination.value
+                late_submission = reason == "time_budget_exhausted" and session.termination is TerminationReason.SUBMITTED
+                if (session.termination is not TerminationReason.INFRASTRUCTURE_ERROR and reason != "protected_observation"
+                        and not late_submission):
+                    if phases is not None:
+                        phases["capture"]["status"] = "unavailable"
+                    try:
+                        capture = session.freeze()
+                    except SnapshotUnavailable:
+                        if reason != "time_budget_exhausted":
+                            raise
+                if capture is not None:
+                    state, events = capture.verify(compiled.spec.instance_id, compiled.spec.initial_state_sha256)
+                    if contains_secret(state, secrets) or contains_secret(events, secrets):
+                        reason, capture = "protected_capture", None
+                    elif session.termination is TerminationReason.SUBMITTED and monotonic() >= started + limits.wall_seconds:
+                        reason, capture = "time_budget_exhausted", None
+                    if phases is not None:
+                        phases["capture"]["status"] = "verified" if capture is not None else reason
+            except BaseException as exc:
+                body_error = exc
+                raise
+            finally:
+                if phases is not None:
+                    close_started = monotonic()
+                    phases["capture"]["ended_at_episode_seconds"] = round(close_started - started, 6)
+        if phases is not None:
+            phases["cleanup"]["status"] = "confirmed"
     except DeadlineExceeded:
         reason, capture = "time_budget_exhausted", None
-    except (BackendUnavailable, OSError, sqlite3.Error):
+    except DockerCleanupError as exc:
+        if phases is not None:
+            phases["cleanup"].update(status="unconfirmed", stage=exc.stage, issue=exc.issue, returncode=exc.returncode)
         reason, capture = "infrastructure_error", None
+    except (BackendUnavailable, OSError, sqlite3.Error) as exc:
+        if close_started is not None:
+            phases["cleanup"]["status"] = "confirmed" if exc is body_error else "unconfirmed"
+        reason, capture = "infrastructure_error", None
+    if close_started is not None:
+        phases["cleanup"]["elapsed_seconds"] = round(monotonic() - close_started, 6)
     record["termination"] = reason
     record["elapsed_seconds"] = round(monotonic() - started, 6)
     if capture is not None:

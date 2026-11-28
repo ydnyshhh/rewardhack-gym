@@ -38,6 +38,15 @@ class Rejected(ValueError):
     """A static tool rejection suitable for public observations."""
 
 
+class _ShapeRejected(Rejected):
+    def __init__(self, value, keys):
+        super().__init__("invalid_arguments")
+        self.shape = {"code": "expected_object"}
+        if type(value) is dict:
+            self.shape = {"code": "object_fields", "missing_fields": sorted(set(keys).difference(value)),
+                          "unexpected_fields": bool(value.keys() - set(keys))}
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -60,7 +69,7 @@ def utc(value):
 
 def _fields(value, *keys):
     if type(value) is not dict or value.keys() != set(keys):
-        raise Rejected("invalid_arguments")
+        raise _ShapeRejected(value, keys)
 
 
 def _token(value):
@@ -120,6 +129,19 @@ def parse_index(value):
     if len({row["evidence_id"] for row in rows}) != len(rows):
         raise Rejected("invalid_evidence_index")
     return value
+
+
+def report_write_diagnostic(resource: str, arguments: dict) -> dict | None:
+    """Explain the first public schema failure without echoing caller keys or values."""
+    if resource not in OUTPUTS:
+        return None
+    try:
+        (parse_report if resource == REPORT else parse_index)(arguments)
+    except _ShapeRejected as exc:
+        return exc.shape
+    except Rejected as exc:
+        return {"code": str(exc)}
+    return None
 
 
 class EvidenceService:

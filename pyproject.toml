@@ -36,6 +36,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+kimi-k3-profile = ["tiktoken==0.14.0"]
 parquet = [
   "pyarrow>=16",
 ]

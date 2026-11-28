@@ -104,7 +104,8 @@ def test_slow_provisioning_probe_obeys_episode_deadline(monkeypatch):
         if command[1] == "inspect":
             probing.set()
             release_probe.wait(5)
-        return subprocess.CompletedProcess(command, 0, b"{}", b"")
+            return subprocess.CompletedProcess(command, 0, b"{}", b"")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
 
     monkeypatch.setattr(docker.subprocess, "Popen", lambda _, **kwargs: real_popen([sys.executable, "-u", "-c", _STALL], **kwargs))
     monkeypatch.setattr(docker.subprocess, "run", run)
