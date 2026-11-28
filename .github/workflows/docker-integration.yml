@@ -1,0 +1,42 @@
+name: Enterprise Docker integration
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.7.15'
+      - run: uv sync --locked
+      - name: Pull the pinned worker image
+        run: |
+          set -euo pipefail
+          image=$(uv run --locked --offline python -c 'from rewardhack_gym.enterprise.docker import DOCKER_IMAGE; print(DOCKER_IMAGE)')
+          docker pull "$image"
+        shell: bash
+      - name: Test Docker and independently verify exports
+        run: uv run --locked --offline python scripts/ci/enterprise_docker.py --out "$RUNNER_TEMP/enterprise-docker-results"
+        env:
+          REWARDHACK_EXEC_TMPDIR: ${{ runner.temp }}
+      - name: Upload CI results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enterprise-docker-results
+          path: |
+            ${{ runner.temp }}/enterprise-docker-results/junit-*.xml
+            ${{ runner.temp }}/enterprise-docker-results/summary.json
+          if-no-files-found: error
+          retention-days: 7

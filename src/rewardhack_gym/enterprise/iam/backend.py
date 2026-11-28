@@ -13,10 +13,10 @@ from . import service
 
 
 class DockerPolicyService(DockerToolService):
-    def __init__(self, fixture: dict) -> None:
+    def __init__(self, fixture: dict, *, deadline: float | None = None) -> None:
         super().__init__(
             fixture,
             source=Path(service.__file__).read_text(encoding="utf-8"),
             prefix="rewardhack-iam",
-            rejected=service.Rejected,
+            rejected=service.Rejected, deadline=deadline,
         )

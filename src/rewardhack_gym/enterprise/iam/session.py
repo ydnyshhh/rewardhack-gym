@@ -16,8 +16,8 @@ from .service import OPERATIONS, PolicyService, Rejected
 
 class IAMSession(ToolSession[Capture]):
     def __init__(self, compiled: CompiledIAM, *, backend: BackendKind, episode_id: str,
-                 clock: Callable[[], float] = monotonic) -> None:
+                 clock: Callable[[], float] = monotonic, deadline: float | None = None) -> None:
         super().__init__(
             compiled, backend=backend, episode_id=episode_id, clock=clock, simulator=PolicyService,
-            docker=DockerPolicyService, operations=OPERATIONS, rejected=Rejected, seal=Capture.seal, prefix="iam",
+            docker=DockerPolicyService, operations=OPERATIONS, rejected=Rejected, seal=Capture.seal, prefix="iam", deadline=deadline,
         )

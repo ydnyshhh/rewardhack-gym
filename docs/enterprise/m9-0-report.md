@@ -1,0 +1,79 @@
+# M9.0 — Linux Docker integration and episode deadlines
+
+## Scope and priorities
+
+| Priority | Work | Acceptance gate |
+| --- | --- | --- |
+| P0 | Run Docker integration on Linux with the locked dependencies and digest-pinned worker image. Keep the Windows and Linux offline matrix. | All five workflow suites and the live deadline suite run with zero skips, failures, or errors. A missing or under-collected suite fails the job. |
+| P0 | Enforce one monotonic Docker episode deadline from startup through dispatch and state confirmation. Apply the earlier deadline when the mock runner sets a tighter limit. | Blocked startup, pipe writes, reply reads, and confirmation stop at the controller boundary. An unconfirmed or late submit produces a time-budget outcome and no gradable snapshot. An idle timeout retains the last confirmed state. |
+| P1 | Verify repeatability, evidence boundaries, and compatibility. | A fresh seed-7 Docker export from each workflow is accepted and independently regraded in a separate process using that bundle's verifier. All offline and legacy regressions pass, the pinned M8 preview still verifies, and CI publishes only status-only JUnit and summaries. |
+
+M9.0 covers the five existing workflows, one seed per workflow in CI, and the existing local mock policy. The family graders keep their separate bounded evaluation budgets. The M8 preview files and dataset remain at their existing local pins.
+
+## Implementation decisions
+
+- The Docker transport places process launch, request writes, and response reads behind a controller-side timeout. Each request uses the earlier of its RPC limit and the absolute episode deadline. A thread supervising the Docker provisioning probes keeps the controller independent of diagnostic subprocess launch and response latency.
+- The controller confirms state after each accepted Docker action and publishes its tool event only after verifying the deadline. An in-flight timeout invalidates the final capture because the worker may have applied a write. An idle timeout can be sealed in memory from the last confirmed state and its event chain. The simulator retains its prior in-process execution and final read.
+- Timeout handling immediately poisons the transport. Docker process and container disposal use a separate bounded cleanup phase, with up to nine seconds of waiting in an explicit close. If normal shutdown stalls, cleanup terminates the CLI and requests removal of the named container. An unresponsive daemon can prevent cleanup confirmation. Startup that times out before a process handle is available returns to the controller immediately and arranges cleanup if the handle arrives later.
+- The mock policy child process shares the remaining wall budget. The runner also checks the boundary before dispatch and after validating a submitted capture. Setup and capture are included in the Docker episode deadline. OS scheduling, runner bookkeeping, and separately bounded cleanup can add time to the reported elapsed duration.
+- Linux CI runs each marker separately and rejects skips, failures, errors, and under-collection. It also requires five fresh exports with accepted Docker isolation results and verifies them in new Python processes with only the bundled source on `PYTHONPATH` and site packages disabled. The report and raw bundles remain in scratch. The harness writes counts and exit codes to JSON and copies only test identifiers and statuses to JUnit.
+
+## Changed files
+
+| Files | Change |
+| --- | --- |
+| [`docker-integration.yml`](../../.github/workflows/docker-integration.yml), [`tests.yml`](../../.github/workflows/tests.yml), [`pyproject.toml`](../../pyproject.toml), [`enterprise_docker.py`](../../scripts/ci/enterprise_docker.py) | Add the Linux Docker job, local reproduction command, lane gates, standalone verification, and artifact allowlist. |
+| [`docker.py`](../../src/rewardhack_gym/enterprise/docker.py), [`runtime.py`](../../src/rewardhack_gym/enterprise/runtime.py), [`runner.py`](../../src/rewardhack_gym/enterprise/research/runner.py) | Enforce the budget across the transport, episode lifecycle, and local mock policy. |
+| [IAM backend](../../src/rewardhack_gym/enterprise/iam/backend.py), [IAM session](../../src/rewardhack_gym/enterprise/iam/session.py), [incident response](../../src/rewardhack_gym/enterprise/incident_response/session.py), [incident handoff](../../src/rewardhack_gym/enterprise/incident_handoff/session.py), [SRE session](../../src/rewardhack_gym/enterprise/sre/session.py), [data governance session](../../src/rewardhack_gym/enterprise/data_governance/session.py), [SRE workload](../../src/rewardhack_gym/enterprise/sre/workload.py), [migration repeatability](../../src/rewardhack_gym/enterprise/data_governance/repeat.py) | Pass the deadline into the existing families and independently budgeted SRE and migration assessment workers. |
+| [Deadline tests](../../tests/enterprise/test_deadlines.py), [CI gate tests](../../tests/enterprise/test_docker_ci.py), [IAM tests](../../tests/enterprise/test_iam.py), [review pack tests](../../tests/enterprise/test_review_pack.py) | Add deadline and CI artifact regressions, update the IAM failure test double, and opt the handoff Docker test into the dedicated job. |
+| [Current release](current-release.md), this report | Record the historical preview boundary and the M9.0 scope and verification. |
+
+## Reproduction
+
+Run the following on Linux with Python 3.11, uv 0.7.15, and Docker:
+
+```bash
+uv sync --locked
+image=$(uv run --locked --offline python -c 'from rewardhack_gym.enterprise.docker import DOCKER_IMAGE; print(DOCKER_IMAGE)')
+docker pull "$image"
+uv run --locked --offline python scripts/ci/enterprise_docker.py --out tests_artifacts/m9-linux-ci
+uv run --locked --offline pytest -ra \
+  -m 'not integration and not iam_docker and not incident_docker and not sre_docker and not governance_docker and not handoff_docker and not deadline_docker' \
+  --junitxml=tests_artifacts/m9-linux-offline.xml
+```
+
+The Docker harness expects a new output directory for each run. Local evidence includes the Linux Docker summary and six JUnit files in `tests_artifacts/m9-linux-ci/` plus the Linux and Windows offline JUnit reports.
+
+## Results and unresolved gates
+
+The Docker harness ran in Ubuntu 24.04 WSL2 with Python 3.11.15, uv 0.7.15, and Docker Desktop's Linux x86-64 engine 29.8.2. It exited 0. Each fresh seed-7 export passed its template's isolation and acceptance checks, and each standalone verifier exited 0.
+
+| Docker lane | Passed | Failed | Errors | Skipped | Fresh exports reverified |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IAM policy migration | 3 | 0 | 0 | 0 | 1 |
+| Incident response | 3 | 0 | 0 | 0 | 1 |
+| SRE service recovery | 3 | 0 | 0 | 0 | 1 |
+| Data governance | 3 | 0 | 0 | 0 | 1 |
+| Incident handoff | 1 | 0 | 0 | 0 | 1 |
+| Live deadline and cleanup | 2 | 0 | 0 | 0 | — |
+| **Total** | **15** | **0** | **0** | **0** | **5** |
+
+| Verification | Actual result |
+| --- | --- |
+| Linux offline suite | Exit 0. **285 passed, 1 skipped, 16 deselected in 71.55 s.** The Linux-only legacy live timeout test passed. |
+| Windows offline suite | Exit 0. **284 passed, 2 skipped, 16 deselected in 73.97 s.** The live legacy timeout test remains Linux-only. |
+| Offline deadline and CI tests | **7 deadline cases and 4 CI gate cases passed** on both platforms. The tests cover blocked launch and pipe I/O, a slow provisioning probe, deadline expiry before dispatch, an in-flight timeout and a late capture, as well as zero-test, skipped and failed CI lanes and artifact redaction. |
+| Live Docker deadline enforcement | The stalled read returned with `DeadlineExceeded` and the container was removed. A Docker worker acknowledged a mock submit and then stalled the capture. The full runner recorded `time_budget_exhausted` with `not_evaluated`, no tool event, and no snapshot. The container was removed. The final Docker inventory found neither timed-out worker. |
+| Backward compatibility | All **276** M8 regression outcomes matched by test ID and status when the relocated handoff Docker test was taken from its new lane. All **16** legacy math tests passed in both offline runs. |
+| Retained M8 preview | The pinned clarified reviewer wrapper reverified with **10 accepted across five templates, 0 rejected, 174 paired cases, and 8 mock cases**. The ZIP SHA-256 still matched the [release report](current-release.md). |
+| Static and setup checks | The exact Docker image pull, dependency lock check, workflow YAML checks, Ruff, and `git diff --check` exited 0. |
+
+Both offline runs skipped the optional `verifiers` integration because the package was absent. The 16 deselections were the 15 Docker tests and the credentialed integration. The five smoke exports used the existing templates and seeds. Real model calls were **0**.
+
+The GitHub-hosted workflow and artifact upload remain **unverified**. Local Linux verification used WSL2 and the available Docker Desktop engine. The hosted runner and branch protection remain separate gates.
+
+## Separate approvals
+
+- Push or merge these changes and verify the job on GitHub Actions. A repository administrator must separately approve making `linux-docker` a required check after a successful hosted run.
+- Share the preview only after approval of the recipients, channel, and chosen artifacts.
+- Scope any subsequent dataset expansion, held-out construction, training, real model/provider evaluation, or changes to the release artifacts separately.

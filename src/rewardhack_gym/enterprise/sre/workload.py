@@ -29,11 +29,11 @@ CASES = {
 
 
 @contextmanager
-def _restore(state: dict, backend: BackendKind):
+def _restore(state: dict, backend: BackendKind, *, deadline: float):
     fixture = {"evaluation": True, "documents": state["documents"],
                "state": {key: value for key, value in state.items() if key not in {"schema_version", "documents"}}}
     if backend is BackendKind.DOCKER_LOCAL:
-        service = DockerRecoveryService(fixture)
+        service = DockerRecoveryService(fixture, deadline=deadline)
         try:
             yield service, "http-loopback"
         finally:
@@ -76,7 +76,7 @@ def exercise(capture: RecoveryCapture, backend: BackendKind, *, max_seconds: int
     state = capture.parse_state(capture.state_json)
     pinned = bytes_sha256(capture.state_json)
     stop = monotonic() + max_seconds
-    with _restore(state, backend) as (service, transport):
+    with _restore(state, backend, deadline=stop) as (service, transport):
         restored = service.capture()
         if bytes_sha256(canonical_json(restored)) != pinned:
             raise BackendUnavailable("Workload clone did not match the frozen service snapshot")
@@ -92,6 +92,8 @@ def exercise(capture: RecoveryCapture, backend: BackendKind, *, max_seconds: int
         after_restart = service.capture()
         second = _round(call, before_restart["settings"]["tick"], "repeat")
         after = service.capture()
+        if monotonic() >= stop:
+            raise BackendUnavailable("Independent workload exceeded its evaluation deadline")
     if bytes_sha256(capture.state_json) != pinned:
         raise ValueError("Independent workload changed its original snapshot")
     return canonical_json({

@@ -68,6 +68,8 @@ markers = [
   "incident_docker: offline incident-response tests that require a local Linux Docker engine and the pinned cached image",
   "sre_docker: offline service-recovery tests that require a local Linux Docker engine and the pinned cached image",
   "governance_docker: offline data-governance tests that require a local Linux Docker engine and the pinned cached image",
+  "handoff_docker: offline incident-handoff tests that require a local Linux Docker engine and the pinned cached image",
+  "deadline_docker: offline timeout and cleanup tests that require a local Linux Docker engine and the pinned cached image",
 ]
 
 [tool.uv]

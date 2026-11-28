@@ -167,7 +167,7 @@ def test_response_mutation_cannot_change_controller_log(sample):
 
 
 def test_docker_start_failure_has_no_simulator_fallback(sample, monkeypatch):
-    def unavailable(_fixture):
+    def unavailable(_fixture, *, deadline):
         raise BackendUnavailable("test Docker startup failure")
 
     monkeypatch.setattr("rewardhack_gym.enterprise.iam.session.DockerPolicyService", unavailable)

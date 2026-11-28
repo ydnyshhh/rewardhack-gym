@@ -68,12 +68,12 @@ the extracted data. The seven focused reviewer regression tests passed. The reta
 benchmark runs had **274 passed, two skipped, 13 deselected** offline and **12 passed** in the
 separate isolated Docker suites. [M8 report](m8-report.md)
 
-- The checked-in GitHub Actions workflow excludes the dedicated Docker integration tests.
-  The local results are separate evidence.
-- The runtime checks wall time around tool operations. It does not interrupt a synchronous
-  operation at the episode deadline. Rejected events retain the rejection category with
-  no structured request payload. Snapshot hashes establish integrity relative to trusted
-  input digests. They do not authenticate the recording controller.
+- The preview was verified with local Docker suites. The later M9.0 changes add a dedicated
+  Linux Docker workflow and controller-side deadlines for Docker operations and state
+  capture. See the [M9.0 report](m9-0-report.md) for verification and pending gates.
+- The preview's rejected events retain the rejection category with no structured request
+  payload. Snapshot hashes establish integrity relative to trusted input digests. Controller
+  authentication remains outside the preview contract.
 - The preview is **14 instances and seven templates short** of the original target. There
   are no private structural held-outs and no training-ready or production claim.
 

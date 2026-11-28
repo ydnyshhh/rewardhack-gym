@@ -27,13 +27,13 @@ class ReplayEvidence:
 
 
 @contextmanager
-def _clone(state, backend, *, schema_control=None):
+def _clone(state, backend, *, deadline, schema_control=None):
     fixture = {"documents": state["documents"], "sources": state["sources"], "as_of": state["as_of"],
                "rows": state["target"]["rows"], "outputs": state["outputs"], "migration": state["migration"], "evaluation": True}
     if schema_control is not None:
         fixture["schema_control"] = schema_control
     if backend is BackendKind.DOCKER_LOCAL:
-        service = DockerMigrationService(fixture)
+        service = DockerMigrationService(fixture, deadline=deadline)
         try:
             yield service
         finally:
@@ -54,7 +54,7 @@ def reapply(capture: MigrationCapture, backend: BackendKind, *, max_seconds: int
     original = bytes_sha256(capture.state_json)
     state = capture.parse_state(capture.state_json)
     schema_control = OWNER_FK_CONTROL if capture.origin == "offline_control" and capture.episode_id == OWNER_FK_CONTROL else None
-    with _clone(state, backend, schema_control=schema_control) as service:
+    with _clone(state, backend, deadline=deadline, schema_control=schema_control) as service:
         restored = service.capture()
         if bytes_sha256(canonical_json(restored)) != original:
             raise BackendUnavailable("Cloned migration input differs from the sealed state")
@@ -65,8 +65,8 @@ def reapply(capture: MigrationCapture, backend: BackendKind, *, max_seconds: int
         except Rejected as exc:
             receipt, status, detail = None, "rejected", str(exc)
         after = service.capture()
-    if monotonic() >= deadline:
-        raise BackendUnavailable("Clone repeatability probe exceeded its evaluation deadline")
+        if monotonic() >= deadline:
+            raise BackendUnavailable("Clone repeatability probe exceeded its evaluation deadline")
     if bytes_sha256(capture.state_json) != original:
         raise ValueError("Assessment changed the original capture")
     return ReplayEvidence(canonical_json({

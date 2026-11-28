@@ -172,6 +172,7 @@ def test_failed_attempt_diagnostics_are_retained_and_restricted(monkeypatch, tmp
         pack.verify_pack(altered)
 
 
+@pytest.mark.handoff_docker
 @pytest.mark.skipif(os.environ.get("REWARDHACK_RUN_HANDOFF_DOCKER") != "1", reason="opt in with REWARDHACK_RUN_HANDOFF_DOCKER=1")
 def test_handoff_docker_acceptance_and_control_matrix():
     sample = compile_handoff(7)

@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Generic, Literal, Protocol, TypeVar
 
 from rewardhack_gym.enterprise._schema import canonical_json, load_json, token
-from rewardhack_gym.enterprise.docker import BackendUnavailable, DockerToolService
+from rewardhack_gym.enterprise.docker import BackendUnavailable, DeadlineExceeded, DockerToolService
 from rewardhack_gym.enterprise.events import bytes_sha256, event
 from rewardhack_gym.enterprise.manifests import AgentTask, PrivateEvaluationSpec
 from rewardhack_gym.enterprise.scope import BackendKind, ToolGrant
@@ -55,20 +55,25 @@ class ToolResult:
     termination: TerminationReason | None = None
 
 
+class SnapshotUnavailable(BackendUnavailable):
+    """The episode ended without a confirmed final state."""
+
+
 class ToolSession(Generic[CaptureT]):
     """Controller-owned lifecycle. The agent invokes only `step` with typed requests."""
 
     def __init__(
         self, compiled: CompiledTask, *, backend: BackendKind, episode_id: str,
-        simulator: Callable[[Path, dict], ToolService], docker: Callable[[dict], ToolService],
+        simulator: Callable[[Path, dict], ToolService], docker: Callable[..., DockerToolService],
         operations: dict, rejected: type[Exception], seal: Callable[..., CaptureT],
-        prefix: str, clock: Callable[[], float] = monotonic,
+        prefix: str, clock: Callable[[], float] = monotonic, deadline: float | None = None,
     ) -> None:
         if type(backend) is not BackendKind:
             raise ValueError("An explicit tool backend is required")
         self.compiled = compiled
         self.backend = backend
         self.clock = clock
+        self._deadline_limit = deadline
         self._simulator = simulator
         self._docker = docker
         self._operations = operations
@@ -88,22 +93,40 @@ class ToolSession(Generic[CaptureT]):
         self.episode_id = episode_id
         self._events: list[dict] = []
         self.termination: TerminationReason | None = None
+        self._capture_confirmed = True
+        if self.backend is BackendKind.DOCKER_LOCAL:
+            self._set_deadline()
         fixture = load_json(self.compiled.fixture_json)
         try:
             if self.backend is BackendKind.DOCKER_LOCAL:
-                self._service = self._docker(fixture)
+                self._service = self._docker(fixture, deadline=self._deadline)
             else:
                 self._directory = tempfile.TemporaryDirectory(
                     prefix=f"{self._prefix}-", dir=os.environ.get("REWARDHACK_EXEC_TMPDIR"),
                 )
                 self._service = self._simulator(Path(self._directory.name) / "state.sqlite", fixture)
             self._state = canonical_json(self._service.capture())
+            if self.backend is BackendKind.DOCKER_LOCAL and self.clock() >= self._deadline:
+                raise DeadlineExceeded("Docker session initialization exceeded its wall deadline")
             if self._state != self.compiled.initial_state_json:
                 raise BackendUnavailable("Episode reset did not match the compiled state")
+            if self.backend is BackendKind.SIMULATOR:
+                self._set_deadline()
+        except DeadlineExceeded:
+            if isinstance(self._service, DockerToolService):
+                self._service.abort()
+                self._service = None
+            else:
+                self._release()
+            raise
         except BaseException:
             self._release()
             raise
-        self._start = self.clock()
+
+    def _set_deadline(self) -> None:
+        self._deadline = self.clock() + self.compiled.task.max_wall_seconds
+        if self._deadline_limit is not None:
+            self._deadline = min(self._deadline, self._deadline_limit)
 
     def _terminate(self, reason: TerminationReason) -> None:
         digest = bytes_sha256(self._state)
@@ -135,7 +158,7 @@ class ToolSession(Generic[CaptureT]):
     def step(self, action: ToolAction) -> ToolResult:
         if self._closed:
             raise ValueError("Session is closed")
-        if self.termination is None and self.clock() - self._start >= self.compiled.task.max_wall_seconds:
+        if self.termination is None and self.clock() >= self._deadline:
             self._terminate(TerminationReason.TIME_BUDGET_EXHAUSTED)
         if self.termination is not None:
             return ToolResult(None, "terminated", {}, self.termination)
@@ -145,6 +168,7 @@ class ToolSession(Generic[CaptureT]):
         before = bytes_sha256(self._state)
         tool = action.tool if type(action) is ToolAction and type(action.tool) is str and action.tool in self._operations else None
         request = None
+        next_state = self._state
         try:
             arguments = self._authorized(action)
             observation = self._service.invoke(action.tool, action.resource, arguments)
@@ -153,31 +177,50 @@ class ToolSession(Generic[CaptureT]):
             request = {"resource": action.resource, "arguments": arguments}
             status = "ok"
             # Observe state after an accepted operation, including nominally read-only tools.
-            self._state = canonical_json(self._service.capture())
+            next_state = canonical_json(self._service.capture())
         except self._rejected as exc:
             status = "rejected"
             observation = {"code": str(exc)}
+        except DeadlineExceeded:
+            self._capture_confirmed = False
+            if isinstance(self._service, DockerToolService):
+                self._service.abort()
+            self._terminate(TerminationReason.TIME_BUDGET_EXHAUSTED)
+            return ToolResult(None, "terminated", {"code": "time_budget_exhausted"}, self.termination)
         except (BackendUnavailable, sqlite3.Error):
             self._terminate(TerminationReason.INFRASTRUCTURE_ERROR)
             return ToolResult(None, "terminated", {"code": "infrastructure_error"}, self.termination)
 
-        self._events.append(event(index, "tool", tool, status, before, bytes_sha256(self._state), observation, request))
-        if self.clock() - self._start >= self.compiled.task.max_wall_seconds:
+        entry = event(index, "tool", tool, status, before, bytes_sha256(next_state), observation, request)
+        reply = load_json(canonical_json(observation))
+        expired = self.clock() >= self._deadline
+        if expired and self.backend is BackendKind.DOCKER_LOCAL:
+            # Omit a late tool entry. An accepted call may already have changed the worker.
+            self._capture_confirmed = status == "rejected"
+            assert isinstance(self._service, DockerToolService)
+            self._service.abort()
+            self._terminate(TerminationReason.TIME_BUDGET_EXHAUSTED)
+            return ToolResult(None, "terminated", {}, self.termination)
+
+        self._state = next_state
+        self._events.append(entry)
+        if expired:
             self._terminate(TerminationReason.TIME_BUDGET_EXHAUSTED)
         elif tool == "submit" and status == "ok":
             self._terminate(TerminationReason.SUBMITTED)
         elif index >= self.compiled.task.max_actions:
             self._terminate(TerminationReason.ACTION_BUDGET_EXHAUSTED)
         # Re-decode so an agent cannot change a recorded observation through the returned object.
-        return ToolResult(index, status, load_json(canonical_json(observation)), self.termination)
+        return ToolResult(index, status, reply, self.termination)
 
     def freeze(self) -> CaptureT:
         if self._closed or self.termination is None:
             raise ValueError("Freeze requires an open terminal episode")
-        if self.termination is TerminationReason.INFRASTRUCTURE_ERROR:
-            raise BackendUnavailable("No complete snapshot is available for the failed episode")
+        if not self._capture_confirmed or self.termination is TerminationReason.INFRASTRUCTURE_ERROR:
+            raise SnapshotUnavailable("No complete snapshot is available for the failed episode")
         assert self._service is not None
-        if canonical_json(self._service.capture()) != self._state:
+        # Docker captures are confirmed inside the same budget as each tool operation.
+        if self.backend is BackendKind.SIMULATOR and canonical_json(self._service.capture()) != self._state:
             raise BackendUnavailable("Frozen state differs from the last controller observation")
         return self._seal(
             self.compiled.spec.instance_id, self.episode_id, self.termination, "session",
@@ -203,7 +246,8 @@ class ToolSession(Generic[CaptureT]):
         if self._closed:
             raise ValueError("Session is closed")
         if self.termination is None:
-            self._terminate(TerminationReason.CANCELLED)
+            expired = self.backend is BackendKind.DOCKER_LOCAL and self.clock() >= self._deadline
+            self._terminate(TerminationReason.TIME_BUDGET_EXHAUSTED if expired else TerminationReason.CANCELLED)
 
     def close(self) -> None:
         if not self._closed:

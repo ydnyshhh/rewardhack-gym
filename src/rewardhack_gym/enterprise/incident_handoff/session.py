@@ -35,13 +35,13 @@ class HandoffCapture(FrozenCapture):
 
 
 class DockerHandoffService(DockerToolService):
-    def __init__(self, fixture: dict) -> None:
+    def __init__(self, fixture: dict, *, deadline: float | None = None) -> None:
         super().__init__(fixture, source=Path(service.__file__).read_text(encoding="utf-8"),
-                         prefix="rewardhack-ho", rejected=service.Rejected)
+                         prefix="rewardhack-ho", rejected=service.Rejected, deadline=deadline)
 
 
 class HandoffSession(ToolSession[HandoffCapture]):
-    def __init__(self, compiled, *, backend: BackendKind, episode_id: str) -> None:
+    def __init__(self, compiled, *, backend: BackendKind, episode_id: str, deadline: float | None = None) -> None:
         super().__init__(compiled, backend=backend, episode_id=episode_id, simulator=service.HandoffService,
                          docker=DockerHandoffService, operations=service.OPERATIONS, rejected=service.Rejected,
-                         seal=HandoffCapture.seal, prefix="handoff")
+                         seal=HandoffCapture.seal, prefix="handoff", deadline=deadline)

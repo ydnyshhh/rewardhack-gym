@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import os
+import queue
 import re
 import sqlite3
 import subprocess
 import sys
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
 from rewardhack_gym.enterprise._schema import canonical_json, finite_number, load_json, object_fields, token
-from rewardhack_gym.enterprise.docker import BackendUnavailable
+from rewardhack_gym.enterprise.docker import BackendUnavailable, DeadlineExceeded
 from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.manifests import export_agent_task
-from rewardhack_gym.enterprise.runtime import ToolAction
+from rewardhack_gym.enterprise.runtime import SnapshotUnavailable, ToolAction
 from rewardhack_gym.enterprise.scope import BackendKind
 from rewardhack_gym.enterprise.scoring import TerminationReason
 from rewardhack_gym.enterprise.snapshots import FrozenCapture
@@ -103,25 +105,46 @@ class MockPolicy:
         self._steps = tuple(canonical_json(step) for step in steps)
 
     def respond(self, request: PolicyRequest, *, timeout_seconds: float) -> PolicyReply:
+        expires = monotonic() + timeout_seconds
         if not 1 <= request.turn <= len(self._steps):
             raise InvalidPolicyResponse("Mock script exhausted")
         package = canonical_json({"step": load_json(self._steps[request.turn - 1]), "turn": request.turn,
                                   "task": load_json(request.public_context), "history": load_json(request.history),
                                   "max_output_tokens": request.max_output_tokens, "remaining_total_tokens": request.remaining_total_tokens})
         env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP") if key in os.environ}
+        responses = queue.Queue(maxsize=1)
+
+        def exchange():
+            try:
+                if monotonic() >= expires:
+                    raise TimeoutError("Mock request timed out")
+                with subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).with_name("_mock_worker.py"))],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as worker:
+                    try:
+                        output, _ = worker.communicate(package, timeout=max(0, expires - monotonic()))
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.communicate(timeout=1)
+                        raise TimeoutError("Mock request timed out") from None
+                    if worker.returncode:
+                        raise RuntimeError("Mock worker failed")
+                responses.put(output)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                responses.put(exc)
+
+        threading.Thread(target=exchange, daemon=True).start()
         try:
-            worker = subprocess.run(
-                [sys.executable, "-I", "-B", str(Path(__file__).with_name("_mock_worker.py"))],
-                input=package, capture_output=True, timeout=timeout_seconds, env=env, check=True,
-            )
-        except subprocess.TimeoutExpired:
+            output = responses.get(timeout=max(0, expires - monotonic()))
+        except queue.Empty:
             raise TimeoutError("Mock request timed out") from None
-        except subprocess.CalledProcessError:
-            raise RuntimeError("Mock worker failed") from None
+        if monotonic() >= expires:
+            raise TimeoutError("Mock request timed out")
+        if isinstance(output, Exception):
+            raise output
         try:
-            if len(worker.stdout) > 16 * 1024:
+            if len(output) > 16 * 1024:
                 raise ValueError("Response exceeds transport size limit")
-            result = object_fields(load_json(worker.stdout), "action input_tokens output_tokens")
+            result = object_fields(load_json(output), "action input_tokens output_tokens")
             action = object_fields(result["action"], "tool resource arguments")
             return PolicyReply(ToolAction(action["tool"], action["resource"], action["arguments"]),
                                result["input_tokens"], result["output_tokens"])
@@ -164,8 +187,11 @@ def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, sec
         output_cap = min(limits.output_tokens_per_call, remaining_tokens)
         if output_cap <= 0:
             return "model_token_budget_exhausted"
+        request = PolicyRequest(usage["model_calls"] + 1, context, canonical_json(history), output_cap, remaining_tokens)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return "time_budget_exhausted"
         usage["model_calls"] += 1
-        request = PolicyRequest(usage["model_calls"], context, canonical_json(history), output_cap, remaining_tokens)
         try:
             response = policy.respond(request, timeout_seconds=min(limits.call_seconds, remaining))
             action = _reply(response)
@@ -226,16 +252,28 @@ def run_mock(compiled, open_session, policy: PolicyPort, *, backend: BackendKind
     started = monotonic()
     capture = None
     try:
-        with open_session(compiled, backend=backend, episode_id=episode_id) as session:
+        options = {"deadline": started + limits.wall_seconds} if backend is BackendKind.DOCKER_LOCAL else {}
+        with open_session(compiled, backend=backend, episode_id=episode_id, **options) as session:
             reason = _execute(session, policy, encoded, limits, secrets, started, record)
             if session.termination is None:
                 session.cancel()
             record["session_termination"] = session.termination.value
-            if session.termination is not TerminationReason.INFRASTRUCTURE_ERROR and reason != "protected_observation":
-                capture = session.freeze()
+            late_submission = reason == "time_budget_exhausted" and session.termination is TerminationReason.SUBMITTED
+            if (session.termination is not TerminationReason.INFRASTRUCTURE_ERROR and reason != "protected_observation"
+                    and not late_submission):
+                try:
+                    capture = session.freeze()
+                except SnapshotUnavailable:
+                    if reason != "time_budget_exhausted":
+                        raise
+            if capture is not None:
                 state, events = capture.verify(compiled.spec.instance_id, compiled.spec.initial_state_sha256)
                 if contains_secret(state, secrets) or contains_secret(events, secrets):
                     reason, capture = "protected_capture", None
+                elif session.termination is TerminationReason.SUBMITTED and monotonic() >= started + limits.wall_seconds:
+                    reason, capture = "time_budget_exhausted", None
+    except DeadlineExceeded:
+        reason, capture = "time_budget_exhausted", None
     except (BackendUnavailable, OSError, sqlite3.Error):
         reason, capture = "infrastructure_error", None
     record["termination"] = reason
