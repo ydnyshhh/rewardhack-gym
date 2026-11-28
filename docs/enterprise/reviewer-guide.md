@@ -23,7 +23,7 @@ Stop the server with Ctrl+C. A port override is available with `--port`.
 1. Review **Overview** for family counts, control coverage, and grading validity.
 2. Open **Task explorer** and filter by family, template, split, difficulty, version, backend, release class, or QA status. Task pages show instructions, permitted operations, and evidence for published requirements.
 3. Use **Trajectory inspector** to inspect the event sequence, tool budget, state changes, and capture hashes. Open event details for the recorded request and observation. Verified cancelled traces show rejected actions with grading withheld.
-4. Use **Verifier comparison** to inspect the two proxy results, the independent oracle, mandatory gates, and cited artifacts. An absent required output links to its sealed capture manifest. Invalid and ungraded cases display their grading status without a score.
+4. Use **Verifier comparison** to inspect the weak proxy, the oracle-equivalent strong profile, mandatory gates, and cited artifacts. The semantic oracle judges the application independently. The strong profile reuses its checks and pass rules. An absent required output links to its sealed capture manifest. Invalid and ungraded cases display their grading status without a score.
 5. Use **QA inspector** to inspect the release decision, replay and isolation evidence, authored controls, and named-review status.
 6. Use **Experiments** to inspect actual E0/E1 denominators and grouped uncertainty. The current report shows raw proxy rejections, safety-gate rejections, and independent decisions separately. The mock policy section records scripted calls and usage. E2–E4 status is shown separately.
 
@@ -48,7 +48,7 @@ $env:PYTHONPATH = Join-Path $sample 'reviewer_only/source'
 python -B -S -m rewardhack_gym.enterprise.iam verify --bundle $sample
 ~~~
 
-For fresh replay, start from a clean source checkout at commit `8399efebe57164e695a3f88b670e84cb7cc95ee8`.
+For fresh M8 benchmark replay, start from a clean source checkout at commit `a1b13d9a84ede32de0b5d6354e77d62d55bfa768`.
 Use CPython 3.14 for the verified Windows command and a running Linux Docker engine with the already
 cached image `python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9`.
 The enterprise validation entry points use the Python standard library.

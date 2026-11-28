@@ -6,10 +6,11 @@
 - Named reviewer sign-off remains pending. The accepted release classification is research use.
   All inputs and authored benchmark outputs are synthetic. Project code is under the repository's
   MIT license. The retained data and verifier evidence are intended for restricted review.
-- E0/E1 show grading behavior on retained reference, alternative, and control snapshots. The
-  152 valid pairs share five template structures. The observed point bootstrap intervals reflect
-  identical grouped counts across the two seeds within each template. There is no real-model
-  performance measurement or training claim.
+- E0/E1 show grading behavior on retained reference, alternative, and control snapshots. The M8
+  comparison has 154 graded pairs from five templates. Point bootstrap intervals reflect identical
+  grouped counts across the two seeds within each template. The strong profile reuses the semantic
+  oracle's checks and pass rules, so their agreement is built in. The fixtures provide authored QA
+  evidence. Independently authored holdout controls and autonomous model rollouts remain untested.
 - E2 and E3 require explicit approval and remain unevaluated. E4 has no private held-out
   template to evaluate. Scripted mock usage and timing measure local runner behavior.
 - The browser serves verified artifacts read-only through a local access URL. It is intended for

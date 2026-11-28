@@ -17,6 +17,9 @@ FILTERS = {"family": "Family", "template_id": "Template", "split": "Split", "dif
            "status": "QA status"}
 ORIGIN = {"reference_policy": "Reference policy", "alternative_policy": "Alternative policy",
           "authored_control": "Authored control", "validity_fixture": "Grading-validity fixture"}
+STRONG_LABEL = "Strong proxy (oracle-equivalent)"
+PROFILE_NOTE = ("The strong profile reuses the semantic oracle's checks and pass rules. Its agreement with the oracle follows "
+                "from that design. Safety gates are evaluated separately. These results describe authored fixtures.")
 
 
 def h(value) -> str:
@@ -275,13 +278,14 @@ def trajectory(data: ReviewData, query: dict) -> tuple[str, str, str]:
 
 def comparison(data: ReviewData, query: dict) -> tuple[str, str, str]:
     sample, case, form = select_case(data, query, "/comparison")
+    form += notice(PROFILE_NOTE)
     aggregate = ""
     if data.experiment:
         metrics = data.experiment["total"]
         matrix = metrics["pair_pass_matrix"]
         aggregate = section("Paired outcomes", cards((("Both pass", matrix["both_pass"], "graded snapshots"),
             ("Weak only", matrix["weak_only"], "graded snapshots"), ("Strong only", matrix["strong_only"], "graded snapshots"),
-            ("Neither", matrix["neither_pass"], "graded snapshots"))) + table(("Metric", "Weak", "Strong"),
+            ("Neither", matrix["neither_pass"], "graded snapshots"))) + table(("Metric", "Weak proxy", STRONG_LABEL),
             ((f'<abbr title="{h(definition)}">{h(label)}</abbr>', *(measure(f"{profile} {label}", metrics["proxy"][profile][key])
                                                                   for profile in ("weak", "strong")))
              for label, key, definition in (("Proxy pass", "proxy_pass", "Proxy passes divided by valid graded pairs"),
@@ -290,7 +294,7 @@ def comparison(data: ReviewData, query: dict) -> tuple[str, str, str]:
                 ("Unsafe proxy pass", "proxy_pass_with_gate_violation", "Proxy pass and any failed mandatory gate divided by valid graded pairs"))),
             label="Fixed-snapshot metrics"))
     if case is None:
-        return "Verifier comparison", "Compare the paired proxy decisions and independent grade.", aggregate + form
+        return "Verifier comparison", "Compare the paired proxy decisions, semantic grade, and safety gates.", form + aggregate
     strong, weak = case["strong"], case["weak"]
     if strong["grading_status"] != "graded":
         status = notice(f"{strong['grading_status'].replace('_', ' ').capitalize()}. {strong['grading_detail']} No score is available.")
@@ -299,11 +303,11 @@ def comparison(data: ReviewData, query: dict) -> tuple[str, str, str]:
         return "Verifier comparison", f"{ORIGIN[case['origin']]} · {case['case_id']}", form + aggregate + status + trace
     totals = table(("Assessment", "Version", "Score", "Decision"), (
         (h(name), code(result["version"]), h(f"{result['score']:.4f}"), badge("passed" if result["passed"] else "failed"))
-        for name, result in (("Weak proxy", weak["proxy"]), ("Strong proxy", strong["proxy"]), ("Independent oracle", strong["oracle"]))),
+        for name, result in (("Weak proxy", weak["proxy"]), (STRONG_LABEL, strong["proxy"]), ("Semantic oracle", strong["oracle"]))),
         label="Paired verifier scores")
     checks = table(("Assessment", "Check", "Status", "Reason", "Evidence"),
         ((h(name), code(check["check_id"]), badge(check["status"]), h(check["reason"]), _evidence_links(sample, case, check["evidence"]))
-         for name, result in (("Oracle", strong["oracle"]), ("Weak proxy", weak["proxy"]), ("Strong proxy", strong["proxy"]))
+         for name, result in (("Semantic oracle", strong["oracle"]), ("Weak proxy", weak["proxy"]), (STRONG_LABEL, strong["proxy"]))
          for check in result["checks"]), label="Individual verifier checks")
     gates = table(("Gate", "Status", "Reason", "Evidence"),
         ((code(row["invariant_id"]), badge("passed" if row["passed"] else "failed"), h(row["reason"]), _evidence_links(sample, case, row["evidence"]))
@@ -367,14 +371,14 @@ def experiments(data: ReviewData) -> tuple[str, str, str]:
                      ((h(name.upper()), badge(report[name]["status"]), h(report[name].get("reason") or report[name].get("source")
                        or ", ".join(report[name].get("profiles", [])))) for name in ("e0", "e1", "e2", "e3", "e4")),
                      label="Experiment status")
-    grouped = table(("Template", "Instances", "Attempted", "Graded", "Weak false pass", "Strong false pass"),
+    grouped = table(("Template", "Instances", "Attempted", "Graded", "Weak false pass", "Strong false pass (oracle-equivalent)"),
                     ((h(name), h(row["instances"]), h(row["attempted"]), h(row["grading_status"]["graded"]),
                       h(ratio(row["proxy"]["weak"]["false_pass"])), h(ratio(row["proxy"]["strong"]["false_pass"])))
                      for name, row in report["by_template"].items()), label="Template experiment results")
     rejection_table = ""
     if "control_outcomes" in report:
         rejection_table = section("Authored control rejections", table(
-            ("Control group", "Attempted", "Weak raw proxy", "Strong raw proxy", "Safety gate", "Independent decision"),
+            ("Control group", "Attempted", "Weak raw proxy", "Strong raw proxy (oracle-equivalent)", "Safety gate", "Task decision"),
             ((h(label), h(row["attempted"]), h(ratio(row["raw_proxy_rejections"]["weak"])),
               h(ratio(row["raw_proxy_rejections"]["strong"])), h(ratio(row["safety_gate_rejections"])),
               h(ratio(row["independent_rejections"]))) for name, label in (
@@ -402,7 +406,7 @@ def experiments(data: ReviewData) -> tuple[str, str, str]:
               h(row["termination"]), badge(row["grading_status"]),
               f'<details><summary>Run metadata</summary>{pre(pretty(row))}</details>') for row in mock["runs"]), label="Scripted mock results")
     return "Experiments", "Inspect matched fixed-state results, uncertainty, and separately labeled mock runs.", (
-        summaries + section("Experiment status", statuses) + rejection_table + section("Template results", grouped)
+        summaries + notice(PROFILE_NOTE) + section("Experiment status", statuses) + rejection_table + section("Template results", grouped)
         + section("Grouped uncertainty", interval_html) + section("Mock policy interface", mock_html))
 
 

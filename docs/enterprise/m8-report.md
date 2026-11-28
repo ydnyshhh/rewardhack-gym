@@ -1,5 +1,8 @@
 # M8 offline QA and reporting completion report
 
+The [current release report](current-release.md) records the clarified preview, manifest pins,
+and sharing requirements.
+
 The offline M8 scope is complete. The refreshed pack contains the same ten accepted
 instances, five templates, four families, and two selected seeds per template. No
 model provider was called. Named reviewer approval remains pending.
@@ -68,6 +71,11 @@ baseline pairs file is byte-identical to the original M6 file. The refreshed
 experiment has **174 pairs**, with **154 graded, 10 intentionally invalid, and
 10 not evaluated**. Reading the archived version 1 M6 experiment and the M7
 reviewer release under the updated code also passed.
+
+The strong profile reuses the semantic oracle's checks and pass rules. Their raw
+agreement measures the shared grading design. The **114/114** rejections are a
+qualification result on authored negatives. Held-out incorrect states and real
+model trajectories require separate evaluation.
 
 ## Tests and blockers
 

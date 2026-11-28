@@ -32,7 +32,9 @@ grouped. The similarity statistic supports review of close matches.
   A generation rejection receives `rejected`. An unavailable isolated backend receives `blocked`.
 - `reviewer_only/qa-summary.json` gives overall and per-template counts. Each qualification file maps
   mandatory requirements to public artifacts and designated controls. The sample bundles contain the
-  initial and final state, public-tool trace, independent grades, and scoped export manifest. Grader
+  initial and final state, public-tool trace, semantic grades, and scoped export manifest. The
+  semantic oracle is independent of the application runtime. The strong profile reuses the oracle's
+  checks and pass rules. Grader
   recomputation and checksum checks use the exact retained data. Keep the original manifest hash in
   trusted storage when transferring bundles.
 - Provision agents with a sample's `agent_bundle/` and the tools allowed by `task.json`. Keep its

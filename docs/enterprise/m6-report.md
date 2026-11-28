@@ -21,7 +21,10 @@ accepted incident-handoff task. **Zero real model requests were made.**
 | `docs/enterprise/m6-report.md` | Record methods, counts, reproduction commands and limits |
 
 The two pinned verifier profiles share the exact episode, snapshot, termination, grading validity,
-oracle checks and evidence, and safety results. A mismatch aborts the comparison. Mock runs and
+oracle checks and evidence, and safety results. A mismatch aborts the comparison. In this release the
+strong profile reuses the semantic oracle's checks and pass rules. A strong-versus-oracle false-pass
+count of zero follows from that design. The paired experiment measures what those authored checks
+add to the weak profile. Mock runs and
 E0/E1 fixtures have separate bundles. Existing environment, grader and legacy code was unchanged.
 
 ## E0. QA discrimination
