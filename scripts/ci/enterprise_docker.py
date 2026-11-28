@@ -10,8 +10,9 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from time import monotonic, sleep
 
-from rewardhack_gym.enterprise.docker import BackendUnavailable, docker_available
+from rewardhack_gym.enterprise.docker import DOCKER_IMAGE
 
 
 FAMILIES = (
@@ -23,6 +24,50 @@ FAMILIES = (
 )
 LANES = (*(entry[1:] for entry in FAMILIES), ("deadline_docker", 2))
 SEED = 7
+PREFLIGHT_SECONDS = 30
+PROBE_SECONDS = 10
+PREFLIGHT_PROBES = (
+    ("engine", ("info", "--format", "{{.OSType}}")),
+    ("image", ("image", "inspect", "--format", "{{.Id}}", DOCKER_IMAGE)),
+)
+
+
+def _probe_docker(deadline: float) -> tuple[str, str | None]:
+    # Keep the same Linux and pinned-image probes as the shared availability check.
+    for phase, args in PREFLIGHT_PROBES:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return phase, "budget_exhausted"
+        try:
+            result = subprocess.run(["docker", *args], capture_output=True, check=True,
+                                    timeout=min(PROBE_SECONDS, remaining))
+        except subprocess.TimeoutExpired:
+            return phase, "timeout"
+        except FileNotFoundError:
+            return phase, "cli_missing"
+        except subprocess.CalledProcessError:
+            return phase, "command_failed"
+        except OSError:
+            return phase, "os_error"
+        if monotonic() >= deadline:
+            return phase, "budget_exhausted"
+        if phase == "engine" and result.stdout.strip() != b"linux":
+            return phase, "wrong_os"
+    return "image", None
+
+
+def _preflight() -> dict:
+    started = monotonic()
+    deadline = started + PREFLIGHT_SECONDS
+    attempts = []
+    for delay in (1, 2, None):
+        attempt_started = monotonic()
+        phase, reason = _probe_docker(deadline)
+        attempts.append({"phase": phase, "reason": reason, "elapsed_ms": round((monotonic() - attempt_started) * 1000)})
+        if reason != "timeout" or delay is None or monotonic() + delay >= deadline:
+            break
+        sleep(delay)
+    return {"attempt_count": len(attempts), "elapsed_ms": round((monotonic() - started) * 1000), "attempts": attempts}
 
 
 def _run(args: list[str], *, cwd: Path, env: dict[str, str], timeout: int) -> int | None:
@@ -104,7 +149,10 @@ def main() -> int:
         os.environ.pop(key, None)
     summary = {"seed": SEED, "engine": "failed", "test_lanes": {}, "replays": {}}
     try:
-        docker_available()
+        preflight = _preflight()
+        summary["preflight"] = preflight
+        if preflight["attempts"][-1]["reason"] is not None:
+            return 1
         summary["engine"] = "passed"
         with tempfile.TemporaryDirectory(prefix="enterprise-docker-ci-", dir=os.environ.get("REWARDHACK_EXEC_TMPDIR")) as directory:
             scratch = Path(directory).resolve()
@@ -112,8 +160,6 @@ def main() -> int:
                 summary["test_lanes"][marker] = _test_lane(marker, minimum, scratch, out, repo)
             for family, _, _ in FAMILIES:
                 summary["replays"][family] = _replay(family, scratch, repo)
-    except BackendUnavailable:
-        pass
     finally:
         result = json.dumps(summary, indent=2, sort_keys=True)
         (out / "summary.json").write_text(result + "\n", encoding="utf-8")
