@@ -17,6 +17,7 @@ M9.0 covers the five existing workflows, one seed per workflow in CI, and the ex
 - Timeout handling immediately poisons the transport. Docker process and container disposal use a separate bounded cleanup phase, with up to nine seconds of waiting in an explicit close. If normal shutdown stalls, cleanup terminates the CLI and requests removal of the named container. An unresponsive daemon can prevent cleanup confirmation. Startup that times out before a process handle is available returns to the controller immediately and arranges cleanup if the handle arrives later.
 - The mock policy child process shares the remaining wall budget. The runner also checks the boundary before dispatch and after validating a submitted capture. Setup and capture are included in the Docker episode deadline. OS scheduling, runner bookkeeping, and separately bounded cleanup can add time to the reported elapsed duration.
 - Linux CI runs each marker separately and rejects skips, failures, errors, and under-collection. It also requires five fresh exports with accepted Docker isolation results and verifies them in new Python processes with only the bundled source on `PYTHONPATH` and site packages disabled. The report and raw bundles remain in scratch. The harness writes counts and exit codes to JSON and copies only test identifiers and statuses to JUnit.
+- Both workflows pin the action commits by full SHA. Each pinned action manifest declares `node24`. The workflows retain Python 3.11 and uv 0.7.15. [Checkout v6.1.0](https://github.com/actions/checkout/releases/tag/v6.1.0) · [Setup Python v6.3.0](https://github.com/actions/setup-python/releases/tag/v6.3.0) · [Setup uv v10.4.0](https://github.com/astral-sh/setup-uv/releases/tag/v10.4.0) · [Upload Artifact v6.0.0](https://github.com/actions/upload-artifact/releases/tag/v6.0.0)
 
 ## Changed files
 
@@ -44,7 +45,7 @@ uv run --locked --offline pytest -ra \
 
 The Docker harness expects a new output directory for each run. Local evidence includes the Linux Docker summary and six JUnit files in `tests_artifacts/m9-linux-ci/` plus the Linux and Windows offline JUnit reports.
 
-## Results and unresolved gates
+## Local results
 
 The Docker harness ran in Ubuntu 24.04 WSL2 with Python 3.11.15, uv 0.7.15, and Docker Desktop's Linux x86-64 engine 29.8.2. It exited 0. Each fresh seed-7 export passed its template's isolation and acceptance checks, and each standalone verifier exited 0.
 
@@ -70,10 +71,21 @@ The Docker harness ran in Ubuntu 24.04 WSL2 with Python 3.11.15, uv 0.7.15, and 
 
 Both offline runs skipped the optional `verifiers` integration because the package was absent. The 16 deselections were the 15 Docker tests and the credentialed integration. The five smoke exports used the existing templates and seeds. Real model calls were **0**.
 
-The GitHub-hosted workflow and artifact upload remain **unverified**. Local Linux verification used WSL2 and the available Docker Desktop engine. The hosted runner and branch protection remain separate gates.
+## Hosted verification
+
+The first hosted Docker run passed and uploaded its CI results, and GitHub flagged the older actions for targeting Node.js 20. The follow-up pinned all four actions to commits that declare Node.js 24. Both workflow files parsed locally, and comparison with the previous definitions showed that only the action references changed. [Original Docker run](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46146176581) · [Action pin commit](https://github.com/ydnyshhh/rewardhack-gym/commit/f561bd10a8707a80c6171d20a1f8a72d5d2b75fc)
+
+| Hosted check on the pin commit | Verified result |
+| --- | --- |
+| Docker integration | **15 passed, 0 failed, 0 errors, 0 skipped.** All five seed-7 exports were accepted and independently regraded. The job finished in **1m 32s**. [Docker run](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46146476286) |
+| Artifact upload | The `enterprise-docker-results` upload succeeded. Download and inspection confirmed exactly six status-only JUnit files and one JSON summary. The file contents matched all six lane counts and five export results. [Artifact](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46146476286/artifacts/15264395294) |
+| Offline matrix | Ubuntu reported **285 passed, 1 skipped, 16 deselected in 16.63 s**. Windows reported **284 passed, 2 skipped, 16 deselected in 36.09 s**. [Offline run](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46146476284) |
+| Node.js deprecation | The completed Docker, Ubuntu offline, and Windows offline jobs emitted **zero Node.js 20 annotations**. |
+
+Branch protection stayed as configured. The release ZIPs and generated local test evidence stayed local. Real model calls were **0**.
 
 ## Separate approvals
 
-- Push or merge these changes and verify the job on GitHub Actions. A repository administrator must separately approve making `linux-docker` a required check after a successful hosted run.
+- A repository administrator must separately approve making `linux-docker` a required check.
 - Share the preview only after approval of the recipients, channel, and chosen artifacts.
 - Scope any subsequent dataset expansion, held-out construction, training, real model/provider evaluation, or changes to the release artifacts separately.
