@@ -84,6 +84,22 @@ The first hosted Docker run passed and uploaded its CI results, and GitHub flagg
 
 Branch protection stayed as configured. The release ZIPs and generated local test evidence stayed local. Real model calls were **0**.
 
+## CI preflight follow-up
+
+A hosted attempt failed before test collection about **10.1 seconds** into the Docker harness step, despite a successful pinned image pull. The old summary grouped both probe timeouts and permanent configuration failures under `engine: failed`. The phase and cause of the original failure remain unknown. A retry on the same commit passed. [Failed attempt](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46146684968/job/140984168108) · [Successful retry](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46146684968/job/140984581744)
+
+The CI harness now retries only timeouts in the Linux-engine or pinned-image probe. It starts at most three attempts against one **30-second** monotonic budget, with **1- and 2-second** backoffs and a **10-second** per-command cap, further limited by the remaining budget. Non-timeout failures end preflight immediately. The existing JSON summary records the attempt count, probe phase, failure category and elapsed times without raw Docker output. A terminal preflight failure still exits 1 before any test or replay starts. The shared availability check, episode and RPC deadlines, pinned image, isolation checks, test requirements and independent regrades are unchanged. [Implementation](../../scripts/ci/enterprise_docker.py) · [Fault-injection tests](../../tests/enterprise/test_docker_ci.py)
+
+The Windows focused suite reported **21 passed, 2 deselected in 1.27 s**. The 10 new cases cover both timeout phases, independent wall and attempt caps, terminal failures, late replies and artifact redaction. Four existing CI gate tests and seven offline deadline tests also passed. The two live deadline tests were selected separately by hosted Docker CI. Ruff and `git diff --check` exited 0.
+
+| Hosted check on the preflight commit | Verified result |
+| --- | --- |
+| Docker integration | Preflight passed on its first attempt in **172 ms**. The job finished in **1m 7s** with **15 passed, 0 failures, 0 errors and 0 skips**, including both live deadline tests. All **5** seed-7 exports were accepted and independently regraded. [Docker run](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46151712044) |
+| Artifact upload | Download and inspection confirmed **7 files**, consisting of six status-only JUnit reports and one JSON summary. Test and replay counts matched. The preflight data contained only the allowlisted fields and no Docker output. [Artifact](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46151712044/artifacts/15265453180) |
+| Offline matrix | Ubuntu reported **295 passed, 1 skipped, 16 deselected in 26.45 s**. Windows reported **294 passed, 2 skipped, 16 deselected in 40.27 s**. [Offline run](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46151712046) |
+
+Injected timeouts exercised the retry paths. The hosted preflight completed without a retry. Branch protection stayed as configured. Real model calls were **0**.
+
 ## Separate approvals
 
 - A repository administrator must separately approve making `linux-docker` a required check.
