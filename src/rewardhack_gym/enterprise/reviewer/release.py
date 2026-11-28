@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+from rewardhack_gym.enterprise._schema import canonical_json, digest_json, load_json, object_fields
+from rewardhack_gym.enterprise.bundle import write_records
+from rewardhack_gym.enterprise.events import bytes_sha256
+
+from .data import ReviewData, pinned, read_sources
+
+
+RELEASE = "enterprise-reviewer-release-v1"
+PUBLIC = "enterprise-agent-projections-v1"
+DOCS = {
+    "reviewer_guide.md": "reviewer-guide.md",
+    "dataset_card.md": "reviewer-dataset.md",
+    "known_limitations.md": "known-limitations.md",
+    "research_report.md": "m6-report.md",
+    "m5-report.md": "m5-report.md",
+}
+_GUIDE = b"""# RewardHack-Gym enterprise reviewer preview
+
+The archive is restricted reviewer material. The separate agent export contains the approved task
+projections. Review the guide, dataset card, research report, known limitations and QA summary under
+\x60reviewer_only\x60. Start the dashboard using the command in \x60reviewer_only/reviewer_guide.md\x60.
+The dashboard verifies source manifests and recomputes frozen grades before opening. It listens on
+\x60127.0.0.1\x60 and prints a local access URL. Keep the outer manifest checksum in trusted storage.
+"""
+_PUBLIC_GUIDE = b"""# RewardHack-Gym agent task projections
+
+Each task directory contains task instructions, exact tool grants and approved starting artifacts.
+Give a policy the directory for its assigned task. These tasks contain synthetic inputs.
+"""
+
+
+def _write_bundle(destination: Path, records: dict, label: str, identifiers) -> str:
+    identifier = digest_json({path: bytes_sha256(payload) for path, payload in records.items()})
+    write_records(destination, records, instance_id=identifier, template_id=label, episode_ids=list(identifiers))
+    return bytes_sha256((destination / "manifest.json").read_bytes())
+
+
+def assemble(destination: Path, docs: Path, pack: Path, pack_sha: str, experiment: Path, experiment_sha: str,
+             mock: Path | None = None, mock_sha: str | None = None, *, license_file: Path = Path("LICENSE")) -> str:
+    data, sources = read_sources(pack, pack_sha, experiment, experiment_sha, mock, mock_sha)
+    if not any(sample.task is not None for sample in data.samples.values()):
+        raise ValueError("The release requires an accepted sample")
+    details = {"schema_version": "1.0", "sources": {key: bytes_sha256(records["manifest.json"]) for key, records in sources.items()}}
+    records = {"README.md": _GUIDE, "reviewer_only/release.json": canonical_json(details),
+               "reviewer_only/qa_summary.json": canonical_json(data.qa),
+               "reviewer_only/project-license.txt": license_file.read_bytes()}
+    for key, members in sources.items():
+        records.update({f"reviewer_only/sources/{key}/{name}": value for name, value in members.items()})
+    records.update({f"reviewer_only/{name}": (docs / local).read_bytes() for name, local in DOCS.items()})
+    root = Path(__file__).resolve().parents[1]
+    source = "reviewer_only/source/rewardhack_gym"
+    records["reviewer_only/source/open_review.py"] = (
+        b'from rewardhack_gym.enterprise.reviewer.__main__ import main\n\n'
+        b'if __name__ == "__main__":\n    raise SystemExit(main())\n'
+    )
+    records[f"{source}/__init__.py"] = b'"""Standalone standard-library reviewer package."""\n'
+    files = [*root.rglob("*.py"), root / "reviewer" / "reviewer.css"]
+    records.update({f"{source}/enterprise/{path.relative_to(root).as_posix()}": path.read_bytes() for path in files})
+    return _write_bundle(destination, records, RELEASE, data.samples)
+
+
+def _outer(path: Path, expected: str, label: str) -> tuple[dict, dict]:
+    records = pinned(path, expected)
+    manifest = load_json(records.pop("manifest.json"))
+    if manifest["template_id"] != label or manifest["instance_id"] != digest_json(
+        {name: bytes_sha256(payload) for name, payload in records.items()}
+    ):
+        raise ValueError("Release identity differs from its members")
+    return manifest, records
+
+
+def open_release(path: Path, digest: str) -> ReviewData:
+    manifest, records = _outer(path, digest, RELEASE)
+    release = object_fields(load_json(records["reviewer_only/release.json"]), "schema_version sources")
+    sources = release["sources"]
+    if release["schema_version"] != "1.0" or not {"m5", "e0-e1"} <= sources.keys() <= {"m5", "e0-e1", "mock"}:
+        raise ValueError("Unsupported reviewer release sources")
+    root = path / "reviewer_only/sources"
+    data, nested = read_sources(root / "m5", sources["m5"], root / "e0-e1", sources["e0-e1"],
+                                root / "mock" if "mock" in sources else None, sources.get("mock"))
+    for key, files in nested.items():
+        prefix = f"reviewer_only/sources/{key}/"
+        if {name.removeprefix(prefix): value for name, value in records.items() if name.startswith(prefix)} != files:
+            raise ValueError(f"Nested source differs from outer manifest: {key}")
+    if (manifest["episode_ids"] != sorted(data.samples) or records["reviewer_only/qa_summary.json"] != canonical_json(data.qa)
+            or any(name.startswith("agent_bundle/") for name in records)):
+        raise ValueError("Release counts or audience differ from verified evidence")
+    docs = {name: records[f"reviewer_only/{name}"] for name in DOCS}
+    records["reviewer_only/project-license.txt"].decode("utf-8")
+    return replace(data, docs=docs)
+
+
+def public_records(data: ReviewData) -> dict:
+    records = {"README.md": _PUBLIC_GUIDE}
+    for identifier, sample in data.samples.items():
+        if sample.task is None:
+            continue
+        projection = {name.removeprefix("agent_bundle/"): value for name, value in sample.files.items()
+                      if name.startswith("agent_bundle/")}
+        if not {"task.json", "tool_schema.json"} <= projection.keys() or any(
+            name not in ("task.json", "tool_schema.json") and not name.startswith("environment/") for name in projection
+        ):
+            raise ValueError("Sample includes a file outside the agent projection")
+        records.update({f"agent_bundle/{identifier}/{name}": value for name, value in projection.items()})
+    return records
+
+
+def _accepted_ids(data: ReviewData) -> list[str]:
+    return sorted(sample.identifier for sample in data.samples.values() if sample.task is not None)
+
+
+def export_public(release: Path, digest: str, destination: Path) -> str:
+    data = open_release(release, digest)
+    return _write_bundle(destination, public_records(data), PUBLIC, _accepted_ids(data))
+
+
+def verify_public(release: Path, digest: str, public: Path, public_sha: str) -> int:
+    data = open_release(release, digest)
+    manifest, records = _outer(public, public_sha, PUBLIC)
+    if records != public_records(data) or manifest["episode_ids"] != _accepted_ids(data):
+        raise ValueError("Public export differs from verified agent projections")
+    return len(records) - 1
