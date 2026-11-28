@@ -10,7 +10,7 @@ The [public dataset qualification workflow](../../.github/workflows/public-datas
 
 Preview v2 adds an explicit reviewer format version and dashboard title. The wrapper includes the pinned dataset, study, guide, dataset card, and qualification report. The agent export is a separate allowlisted projection. The first dashboard audit found 112 broken links to reports from the seven expansion templates. Their retained output text lives inside the sealed final state. The viewer now resolves those cited reports after checking both the final-state digest and the output digest, using the existing evidence allowlist. [Reviewer guide](enterprise-preview-v2-guide.md) · [Dataset card](m9-2-dataset.md) · [Offline experiment](m9-3-report.md)
 
-## Verification
+## Local verification
 
 | Check | Actual local result |
 | --- | --- |
@@ -23,7 +23,27 @@ Preview v2 adds an explicit reviewer format version and dashboard title. The wra
 | Extracted v2 dashboard | Local HTTP checks opened all **328** comparison views and **24** verified cancelled traces. All **1,988** distinct evidence links rendered by those views returned 200, including the 112 corrected links. The anonymous overview returned 401. |
 | Static and workflow checks | Ruff, dependency lock check, Git whitespace check, and YAML parsing passed. The new workflow is manual and uploads only the JSON summary. |
 
-Both offline suites matched the 370 prior M9.5 test IDs and statuses and passed all eight added cases. Both passed all 16 legacy math cases. The suites deselected 16 Docker cases and one credentialed integration. Both skipped the absent optional `verifiers` package. Windows also skipped the Linux-only legacy timeout test. The Docker acceptance commands ran locally on Ubuntu WSL2. A post-run inventory found no matching RewardHack worker containers. Hosted execution of the updated workflow definitions remains unverified.
+Both offline suites matched the 370 prior M9.5 test IDs and statuses and passed all eight added cases. Both passed all 16 legacy math cases. The suites deselected 16 Docker cases and one credentialed integration. Both skipped the absent optional `verifiers` package. Windows also skipped the Linux-only legacy timeout test. The Docker acceptance commands ran locally on Ubuntu WSL2. A post-run inventory found no matching RewardHack worker containers.
+
+## Hosted verification
+
+All four jobs passed on the first attempt at [`bb372ff`](https://github.com/ydnyshhh/rewardhack-gym/commit/bb372ff77764f9e01e24acec71e6fab8f768ce66) on `codex/enterprise-m0-m1`. The offline and Docker smoke workflows ran on push. The manual qualification ran on the same feature-branch commit after `main` registered the byte-identical workflow in a single-file commit. [Workflow registration](https://github.com/ydnyshhh/rewardhack-gym/commit/d905245ccf2d4019b0523f570873a3143f2b1c00)
+
+| Hosted check | Verified result |
+| --- | --- |
+| Windows offline, Python 3.11.9 | **376 passed, 2 skipped, 17 deselected in 32.59 s**. Job duration **50 s**. [Windows job](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180426703/job/141088506232) |
+| Ubuntu offline, Python 3.11.18 | **377 passed, 1 skipped, 17 deselected in 33.05 s**. Job duration **43 s**. [Ubuntu job](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180426703/job/141088506463) |
+| Linux Docker smoke | **16 passed, 0 failures, 0 errors, 0 skips**, including both live deadline tests and the dummy canary. All **12/12** registered public templates produced accepted seed-7 exports and passed standalone regrading. Preflight passed on attempt one in **2,266 ms**. Job duration **1 min 55 s**. [Docker job](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180426631/job/141088505822) |
+| Manual public dataset qualification | **24/24 instances accepted across 12 templates**, six per family using seeds 7 and 19. Validation and standalone regrading both exited **0**. Preflight passed on attempt one in **201 ms**. The qualification and regrade step took **62 s**. Job duration **1 min 18 s**. [Qualification job](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180936638/job/141090077391) |
+
+Both downloaded ZIPs matched GitHub’s SHA-256 digests. The smoke artifact’s six status-only JUnit files agreed with its JSON summary, and its replay keys matched all 12 registered template IDs. The qualification ZIP contained just `summary.json` with aggregate counts and exit codes.
+
+| Hosted artifact | Verified contents | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| [Docker smoke](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180426631/artifacts/15276929741) | 6 JUnit files and 1 JSON summary | 2,843 | `e6c5c9c7f70ffe95942bcfa365557febc6845c423e6f75b5a051f45161dd6a33` |
+| [Public qualification](https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180936638/artifacts/15277986664) | 1 JSON summary | 341 | `33967664e7afc58a3e3e3aae9fb97783ef02bab9a3f196ea42152f3bb3cbc6d6` |
+
+The downloaded copies are under the Git-ignored directories `tests_artifacts/enterprise-audit-hosted-46180426631/` and `tests_artifacts/enterprise-qualification-hosted-46180936638/`.
 
 ## Artifact pins
 
