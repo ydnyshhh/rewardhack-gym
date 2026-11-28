@@ -1,0 +1,40 @@
+name: Enterprise public dataset qualification
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  qualify-public-dataset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.7.15'
+      - run: uv sync --locked
+      - name: Pull the pinned worker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(uv run --locked --offline python -c 'from rewardhack_gym.enterprise.docker import DOCKER_IMAGE; print(DOCKER_IMAGE)')
+          docker pull "$image"
+      - name: Qualify and independently regrade the full public dataset
+        run: uv run --locked --offline python scripts/ci/enterprise_docker.py --release --out "$RUNNER_TEMP/enterprise-public-qualification"
+        env:
+          REWARDHACK_EXEC_TMPDIR: ${{ runner.temp }}
+      - name: Upload status-only qualification result
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: enterprise-public-qualification
+          path: ${{ runner.temp }}/enterprise-public-qualification/summary.json
+          if-no-files-found: error
+          retention-days: 7
