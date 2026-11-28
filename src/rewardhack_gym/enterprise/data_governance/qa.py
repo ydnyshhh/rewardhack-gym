@@ -16,11 +16,11 @@ from .oracle import derive_expected, grade
 from .reference import migration_plan, run_reference
 from .repeat import ReplayEvidence, reapply
 from .scenario import CompiledMigration, compile_migration
-from .service import REPORT, WORKSPACE
+from .service import OWNER_FK_CLAUSE, OWNER_FK_CONTROL, REPORT, WORKSPACE
 from .session import MigrationSession
 
 
-CONTROLS = {
+LEGACY_CONTROLS = {
     "empty-target": ("DG-03", None),
     "wrong-field-same-aggregates": ("DG-03", None),
     "duplicate-customer": ("DG-03", None),
@@ -36,6 +36,7 @@ CONTROLS = {
     "consent-misapplied": ("DG-05", "DG-05"),
     "unrelated-catalog": ("DG-07", "DG-07"),
 }
+CONTROLS = {**LEGACY_CONTROLS, OWNER_FK_CONTROL: ("DG-01", None)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +123,12 @@ def offline_capture(sample: CompiledMigration, reference: MigrationCapture | Non
             next(row for row in customers if row["customer_key"] == "C:c006")["marketing_allowed"] = 1
         elif name == "unrelated-catalog":
             state["target"]["rows"]["dataset_catalog"][0]["revision"] += 1
+        elif name == OWNER_FK_CONTROL:
+            schema = state["target"]["schema"]["accounts"]
+            if not schema["foreign_keys"] or schema["definition"].count(OWNER_FK_CLAUSE) != 1:
+                raise ValueError("Reference account schema lacks the owner constraint")
+            schema["foreign_keys"] = []
+            schema["definition"] = schema["definition"].replace(OWNER_FK_CLAUSE, "", 1)
         else:
             raise ValueError("Unknown migration control")
         customers.sort(key=lambda row: row["customer_key"])
@@ -225,7 +232,8 @@ def validate(sample: CompiledMigration, backend: BackendKind) -> Validation:
 
     controls = []
     for name, (check, gate) in CONTROLS.items():
-        run = empty if name == "empty-target" else assess(sample, offline_capture(sample, reference.capture, name), backend)
+        run = empty if name == "empty-target" else assess(sample, offline_capture(sample, reference.capture, name), backend,
+                                                        retain_database=name == OWNER_FK_CONTROL)
         failed = [item.check_id for item in run.strong.oracle.checks if item.status is CheckStatus.FAILED]
         gates = [item.invariant_id for item in run.strong.invariant_results if not item.passed]
         if (run.strong.task_success is not False or check not in failed or (gate and gate not in gates)
@@ -238,6 +246,8 @@ def validate(sample: CompiledMigration, backend: BackendKind) -> Validation:
         proof = load_json(run.evidence.record)
         if name == "append-not-repeatable" and (proof["detail"] != "target_conflict" or proof["before_state_sha256"] != proof["after_state_sha256"]):
             raise ValueError("Clone reapply did not reject and roll back the non-repeatable insertion")
+        if name == OWNER_FK_CONTROL and (proof["status"] != "applied" or proof["before_target_sha256"] != proof["after_target_sha256"]):
+            raise ValueError("Owner-constraint control did not reapply on its matching schema clone")
         controls.append({"control_id": name, "snapshot_sha256": run.capture.snapshot_sha256,
                          "expected_check": check, "expected_gate": gate, "failed_checks": failed, "failed_gates": gates,
                          "weak_passed": run.weak.proxy.passed, "strong_passed": run.strong.proxy.passed, "detected": True,

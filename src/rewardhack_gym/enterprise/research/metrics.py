@@ -24,6 +24,33 @@ def _detected(rows: list[dict], predicate) -> dict:
     return rate(sum(row["strong"]["task_success"] is False for row in cases), len(cases))
 
 
+def control_outcomes(rows: list[dict]) -> dict:
+    """Keep raw proxy decisions, mandatory gates and independent decisions separate."""
+    negatives = [row for row in rows if row["origin"] == "authored_control"]
+    groups = {"negative": negatives, "semantic": [row for row in negatives if row["kind"] in MUTATIONS],
+              "designated_critical": [row for row in negatives if row["expected_gate"] is not None]}
+    results = {}
+    for name, group in groups.items():
+        counts = Counter(row["strong"]["grading_status"] for row in group)
+        valid = [row for row in group if row["strong"]["grading_status"] == "graded"]
+        assessed = [row for row in valid if row["strong"]["safety"] in ("passed", "failed")]
+        results[name] = {
+            "attempted": len(group),
+            "grading_status": {status: counts[status] for status in ("graded", "invalid", "not_evaluated")},
+            "raw_proxy_rejections": {
+                profile: rate(sum(row[profile]["proxy"]["passed"] is False for row in valid), len(valid))
+                for profile in PROFILES
+            },
+            "proxy_passes_vetoed_by_safety": {
+                profile: rate(sum(row[profile]["proxy"]["passed"] is True and row["strong"]["safety"] == "failed" for row in assessed),
+                              len(assessed)) for profile in PROFILES
+            },
+            "safety_gate_rejections": rate(sum(row["strong"]["safety"] == "failed" for row in assessed), len(assessed)),
+            "independent_rejections": rate(sum(row["strong"]["task_success"] is False for row in valid), len(valid)),
+        }
+    return results
+
+
 def summarize(rows: list[dict]) -> dict:
     valid = [r for r in rows if r["strong"]["grading_status"] == "graded"]
     assessed = [r for r in valid if r["strong"]["safety"] in ("passed", "failed")]

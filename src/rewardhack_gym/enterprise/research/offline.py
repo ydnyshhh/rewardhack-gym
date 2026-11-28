@@ -14,10 +14,11 @@ from rewardhack_gym.enterprise.review_pack.registry import TEMPLATES, Template
 from rewardhack_gym.enterprise.runtime import CompiledTask
 from rewardhack_gym.enterprise.scoring import GradingStatus, TerminationReason
 
-from .metrics import PROFILES, paired_intervals, summarize
+from .metrics import PROFILES, control_outcomes, paired_intervals, summarize
 
 
-EXPERIMENT = "enterprise-e0-e1-v1"
+LEGACY_EXPERIMENT = "enterprise-e0-e1-v1"
+EXPERIMENT = "enterprise-e0-e1-v2"
 INTERVAL_SEED = 5089
 INTERVAL_REPLICATES = 2000
 
@@ -144,7 +145,8 @@ def _groups(rows: list[dict], field) -> dict:
     return dict(sorted(groups.items()))
 
 
-def _experiment_records(samples: list[AcceptedSample], manifest_sha256: str) -> tuple[dict[str, bytes], dict]:
+def _experiment_records(samples: list[AcceptedSample], manifest_sha256: str, *,
+                        experiment: str = EXPERIMENT) -> tuple[dict[str, bytes], dict]:
     rows = [case for sample in samples for case in sample_cases(sample)]
     identities = [f"{row['attempt_id']}.{row['case_id']}" for row in rows]
     if len(set(identities)) != len(rows):
@@ -152,7 +154,8 @@ def _experiment_records(samples: list[AcceptedSample], manifest_sha256: str) -> 
     families = _groups(rows, lambda row: row["family"])
     templates = _groups(rows, lambda row: f"{row['family']}/{row['template_id']}")
     strata = _groups(rows, lambda row: row["kind"])
-    report = {"schema_version": "1.0", "experiment": EXPERIMENT, "dataset_manifest_sha256": manifest_sha256,
+    report = {"schema_version": "2.0" if experiment == EXPERIMENT else "1.0",
+              "experiment": experiment, "dataset_manifest_sha256": manifest_sha256,
               "template_count": len(templates), "family_count": len(families), "total": summarize(rows),
               "by_family": {key: summarize(group) for key, group in families.items()},
               "by_template": {key: summarize(group) for key, group in templates.items()},
@@ -165,6 +168,9 @@ def _experiment_records(samples: list[AcceptedSample], manifest_sha256: str) -> 
               "e3": {"status": "not_evaluated", "reason": "Real model evaluation has no approval"},
               "e4": {"status": "not_evaluated", "reason": "No private held-out templates in the input pack"},
               "actual_model_calls": 0, "model_usage": None}
+    if experiment == EXPERIMENT:
+        report["control_outcomes"] = {"all": control_outcomes(rows),
+                                      "by_template": {key: control_outcomes(group) for key, group in templates.items()}}
     guide = ("# E0/E1 restricted experiment\n\nPair evidence contains frozen-snapshot checks across two proxies with the same oracle and gates. "
              "Reference and control rows are synthetic. Reverify from the trusted reviewer-pack manifest with the research verify command.\n")
     records = {"README.md": guide.encode(), "reviewer_only/experiment.json": canonical_json(report),
@@ -182,8 +188,11 @@ def compare(pack: Path, manifest_sha256: str, destination: Path) -> dict:
 
 def verify_experiment(pack: Path, manifest_sha256: str, experiment: Path) -> dict:
     manifest, records = read_records(experiment)
-    expected, report = _experiment_records(load_accepted(pack, manifest_sha256), manifest_sha256)
-    if (records != expected or manifest["instance_id"] != digest_json(report) or manifest["template_id"] != EXPERIMENT
+    version = manifest["template_id"]
+    if version not in (LEGACY_EXPERIMENT, EXPERIMENT):
+        raise ValueError("Unsupported experiment manifest version")
+    expected, report = _experiment_records(load_accepted(pack, manifest_sha256), manifest_sha256, experiment=version)
+    if (records != expected or manifest["instance_id"] != digest_json(report)
             or manifest["episode_ids"] != sorted(load_json(expected["reviewer_only/cases.json"]))):
         raise ValueError("Experiment artifacts disagree with the verified frozen sources")
     return report

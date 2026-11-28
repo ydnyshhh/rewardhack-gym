@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from rewardhack_gym.enterprise._schema import canonical_json, load_json
+from rewardhack_gym.enterprise.bundle import read_records, write_records
 from rewardhack_gym.enterprise.docker import BackendUnavailable
+from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.incident_handoff.exports import export_bundle, verify_bundle
 from rewardhack_gym.enterprise.incident_handoff.oracle import derive, grade
 from rewardhack_gym.enterprise.incident_handoff.qa import CONTROLS, validate
@@ -16,6 +18,8 @@ from rewardhack_gym.enterprise.incident_handoff.scenario import FAMILY, TEMPLATE
 from rewardhack_gym.enterprise.incident_handoff.session import HandoffSession
 from rewardhack_gym.enterprise.review_pack import pack
 from rewardhack_gym.enterprise.review_pack.qualification import GateFailure, qualify
+from rewardhack_gym.enterprise.reviewer.data import read_sources
+from rewardhack_gym.enterprise.reviewer.release import public_records
 from rewardhack_gym.enterprise.scope import BackendKind
 
 
@@ -110,6 +114,62 @@ def test_every_attempt_is_retained_when_docker_is_blocked(monkeypatch, tmp_path)
     assert report["release_class"] is None
     assert {row["reason"] for row in report["attempts"]} == {"Docker daemon unavailable in this test"}
     assert pack.verify_pack(path) == report
+    expected = [load_json((path / row["diagnostic"]).read_bytes()) for row in report["attempts"]]
+    assert all(row["operation"] == "backend_preflight" and row["available_evidence"] is None for row in expected)
+
+
+def test_failed_attempt_diagnostics_are_retained_and_restricted(monkeypatch, tmp_path):
+    original = pack.Template.load
+
+    def load_with_injected_failures(template):
+        compile_sample, _, export, verify, assess, session = original(template)
+
+        def compile_candidate(seed):
+            if template.package == "iam" and seed == 7:
+                raise ValueError("synthetic generation failure")
+            return compile_sample(seed)
+
+        def validate_candidate(sample, backend):
+            assert backend is BackendKind.DOCKER_LOCAL
+            if template.package == "incident_handoff" and sample.spec.seed == 7:
+                # Genuine checks are available, but simulator evidence cannot pass isolation qualification.
+                return validate(sample, BackendKind.SIMULATOR)
+            raise BackendUnavailable("synthetic isolated backend failure")
+
+        return compile_candidate, validate_candidate, export, verify, assess, session
+
+    monkeypatch.setattr(pack.Template, "load", load_with_injected_failures)
+    monkeypatch.setattr(pack, "docker_available", lambda: None)
+    destination = tmp_path / "failed-pack"
+    qa = pack.build_pack(PLAN, SPLITS, ROOT / "uv.lock", destination)
+    assert (qa["summary"]["rejected"], qa["summary"]["blocked"], qa["summary"]["needs_revision"],
+            qa["summary"]["accepted"]) == (1, 8, 1, 0)
+    _, files = read_records(destination)
+    for identifier, status, operation in (("attempt-001", "rejected", "compile"), ("attempt-002", "blocked", "validate"),
+                                          ("attempt-005", "needs_revision", "qualify")):
+        row = next(item for item in qa["attempts"] if item["attempt_id"] == identifier)
+        payload = files[row["diagnostic"]]
+        diagnostic = load_json(payload)
+        assert row["status"] == diagnostic["status"] == status
+        assert diagnostic["operation"] == operation and diagnostic["reason"] == row["reason"]
+        assert bytes_sha256(payload) == row["diagnostic_sha256"] and row["diagnostic"].startswith("reviewer_only/diagnostics/")
+        assert "bundle" not in row
+        if operation == "qualify":
+            assert diagnostic["available_evidence"]["episodes"]["wrong-owner"]["checks"]["HO-03"] == "failed"
+        else:
+            assert diagnostic["available_evidence"] is None
+    assert pack.verify_pack(destination) == qa
+    data, _ = read_sources(destination, bytes_sha256((destination / "manifest.json").read_bytes()))
+    assert set(public_records(data)) == {"README.md"}
+
+    manifest, files = read_records(destination)
+    changed = "reviewer_only/diagnostics/attempt-001.json"
+    files[changed] = canonical_json({**load_json(files[changed]), "reason": "changed reason"})
+    altered = tmp_path / "repacked"
+    write_records(altered, files, instance_id=manifest["instance_id"], template_id=manifest["template_id"],
+                  episode_ids=manifest["episode_ids"])
+    with pytest.raises(ValueError, match="pinned diagnostic"):
+        pack.verify_pack(altered)
 
 
 @pytest.mark.skipif(os.environ.get("REWARDHACK_RUN_HANDOFF_DOCKER") != "1", reason="opt in with REWARDHACK_RUN_HANDOFF_DOCKER=1")

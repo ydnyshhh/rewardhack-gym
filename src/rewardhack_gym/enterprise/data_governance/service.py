@@ -39,6 +39,8 @@ TARGET_COLUMNS = {
     "accounts": ("account_key", "owner_key", "currency", "balance_cents"),
     "dataset_catalog": ("dataset", "revision"),
 }
+OWNER_FK_CONTROL = "missing-owner-foreign-key"
+OWNER_FK_CLAUSE = " REFERENCES customers(customer_key)"
 DDL = """
 CREATE TABLE customers (customer_key TEXT PRIMARY KEY NOT NULL, email TEXT,
  display_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','closed')),
@@ -209,12 +211,15 @@ class MigrationService:
         self.projected_hashes = {table: digest(rows) for table, rows in self.sources.items()}
         self.as_of = date.fromisoformat(fixture["as_of"])
         self.evaluation = fixture.get("evaluation") is True
+        schema_control = fixture.get("schema_control")
+        if schema_control is not None and (not self.evaluation or schema_control != OWNER_FK_CONTROL):
+            raise ValueError("Schema control requires the trusted evaluation clone")
         self.outputs = dict(fixture.get("outputs", {}))
         self.migration = fixture.get("migration")
         self.db = sqlite3.connect(path, timeout=0.5)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(DDL)
+        self.db.executescript(DDL.replace(OWNER_FK_CLAUSE, "", 1) if schema_control else DDL)
         self.schema = describe_target(self.db)
         with self.db:
             for table in TARGET_COLUMNS:

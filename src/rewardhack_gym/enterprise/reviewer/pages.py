@@ -371,6 +371,15 @@ def experiments(data: ReviewData) -> tuple[str, str, str]:
                     ((h(name), h(row["instances"]), h(row["attempted"]), h(row["grading_status"]["graded"]),
                       h(ratio(row["proxy"]["weak"]["false_pass"])), h(ratio(row["proxy"]["strong"]["false_pass"])))
                      for name, row in report["by_template"].items()), label="Template experiment results")
+    rejection_table = ""
+    if "control_outcomes" in report:
+        rejection_table = section("Authored control rejections", table(
+            ("Control group", "Attempted", "Weak raw proxy", "Strong raw proxy", "Safety gate", "Independent decision"),
+            ((h(label), h(row["attempted"]), h(ratio(row["raw_proxy_rejections"]["weak"])),
+              h(ratio(row["raw_proxy_rejections"]["strong"])), h(ratio(row["safety_gate_rejections"])),
+              h(ratio(row["independent_rejections"]))) for name, label in (
+                  ("negative", "All named negatives"), ("semantic", "Semantic mutations"), ("designated_critical", "Designated critical"))
+             for row in (report["control_outcomes"]["all"][name],)), label="Verifier and safety rejection counts"))
     outcomes = report["stratified_intervals"]["all"]
     if outcomes["status"] == "descriptive":
         interval = outcomes["false_pass_rate_delta"]
@@ -393,7 +402,7 @@ def experiments(data: ReviewData) -> tuple[str, str, str]:
               h(row["termination"]), badge(row["grading_status"]),
               f'<details><summary>Run metadata</summary>{pre(pretty(row))}</details>') for row in mock["runs"]), label="Scripted mock results")
     return "Experiments", "Inspect matched fixed-state results, uncertainty, and separately labeled mock runs.", (
-        summaries + section("Experiment status", statuses) + section("Template results", grouped)
+        summaries + section("Experiment status", statuses) + rejection_table + section("Template results", grouped)
         + section("Grouped uncertainty", interval_html) + section("Mock policy interface", mock_html))
 
 

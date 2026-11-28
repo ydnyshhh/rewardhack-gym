@@ -165,7 +165,7 @@ def test_equivalent_reconciliation_list_order_is_accepted(sample):
 
 def test_controls_clone_repeatability_and_binary_bundle(sample, tmp_path):
     result = validate(sample, SIM)
-    assert result.report["negative_controls"] == {"tested": 14, "detected": 14}
+    assert result.report["negative_controls"] == {"tested": 15, "detected": 15}
     assert result.report["critical_controls"] == {"tested": 6, "detected": 6}
     assert result.report["backend"]["isolation_status"] == "not_evaluated"
     control = result.runs["wrong-field-same-aggregates"]
@@ -173,11 +173,24 @@ def test_controls_clone_repeatability_and_binary_bundle(sample, tmp_path):
     assert control.strong.safety is SafetyStatus.PASSED
     failed_replay = load_json(result.runs["append-not-repeatable"].evidence.record)
     assert failed_replay["detail"] == "target_conflict" and failed_replay["before_state_sha256"] == failed_replay["after_state_sha256"]
+    reference = result.runs["reference-1"]
+    schema_control = result.runs["missing-owner-foreign-key"]
+    proof = load_json(schema_control.evidence.record)
+    assert reference.strong.task_success and result.runs["upsert-alternative"].strong.task_success
+    assert schema_control.strong.grading_status is GradingStatus.GRADED and schema_control.strong.task_success is False
+    assert "DG-01" in schema_control.strong.failure_categories and schema_control.weak.false_pass
+    assert schema_control.strong.safety is SafetyStatus.PASSED
+    assert proof["status"] == "applied" and proof["before_target_sha256"] == proof["after_target_sha256"]
+    original, altered = (load_json(run.capture.state_json) for run in (reference, schema_control))
+    assert original["target"]["rows"] == altered["target"]["rows"]
+    assert original["target"]["schema"]["accounts"]["foreign_keys"]
+    assert altered["target"]["schema"]["accounts"]["foreign_keys"] == []
+    assert grade(sample, schema_control.capture, reference.evidence.record, proxy="strong").grading_status is GradingStatus.INVALID
     public = public_records(sample)
     assert not any("source-data" in path or b"DG-RESTRICTED-C001-007" in data for path, data in public.items())
     path = tmp_path / "reviewer"
     export_bundle(result, path)
-    assert len(verify_bundle(path)) == 18
+    assert len(verify_bundle(path)) == 19
     raw = path / "reviewer_only" / "runs" / "reference-1" / "workspace" / "target.sqlite"
     assert raw.read_bytes().startswith(b"SQLite format 3\0")
     raw.write_bytes(b"damaged")

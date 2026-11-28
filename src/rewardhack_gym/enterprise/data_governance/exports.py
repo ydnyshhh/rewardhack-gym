@@ -11,10 +11,10 @@ from rewardhack_gym.enterprise.scoring import CheckStatus, TerminationReason
 
 from .capture import MigrationCapture
 from .oracle import inspect_target_file
-from .qa import CONTROLS, ReviewRun, Validation, paired_grade
+from .qa import CONTROLS, LEGACY_CONTROLS, ReviewRun, Validation, paired_grade
 from .repeat import ReplayEvidence
 from .scenario import CompiledMigration, compile_migration
-from .service import OPERATIONS, OUTPUTS
+from .service import OPERATIONS, OUTPUTS, OWNER_FK_CONTROL
 
 
 _SOURCES = (
@@ -127,7 +127,8 @@ def verify_bundle(bundle: Path) -> dict[str, ReviewRun]:
             or any(records[f"reviewer_only/source-data/{table}.csv"] != text.encode() for table, text in original["sources"].items())):
         raise ValueError("Bundle does not reproduce the pinned migration instance, projections and raw source bytes")
     validation = load_json(records["reviewer_only/validation.json"])
-    episodes = sorted({*CONTROLS, "reference-1", "reference-2", "reference-3", "upsert-alternative"})
+    expected_controls = CONTROLS if OWNER_FK_CONTROL in manifest["episode_ids"] else LEGACY_CONTROLS
+    episodes = sorted({*expected_controls, "reference-1", "reference-2", "reference-3", "upsert-alternative"})
     if (manifest["episode_ids"] != episodes
             or {key.split("/")[2] for key in records if key.startswith("reviewer_only/runs/")} != set(episodes)):
         raise ValueError("Unexpected migration episode set")
@@ -147,16 +148,18 @@ def verify_bundle(bundle: Path) -> dict[str, ReviewRun]:
         run = paired_grade(sample, capture, ReplayEvidence(record, binary))
         if {key: value for key, value in records.items() if key.startswith(f"{root}/")} != _run_records(run):
             raise ValueError(f"Frozen grade differs from the retained run: {name}")
-        if name not in CONTROLS:
-            if not run.strong.task_success or binary is None or inspect_target_file(bundle / sqlite_path) != load_json(capture.state_json)["target"]:
-                raise ValueError(f"Reference/alternative binary target or grade does not match its sealed result: {name}")
+        if name not in expected_controls and not run.strong.task_success:
+            raise ValueError(f"Reference/alternative failed its grade: {name}")
+        if name not in expected_controls or name == OWNER_FK_CONTROL:
+            if binary is None or inspect_target_file(bundle / sqlite_path) != load_json(capture.state_json)["target"]:
+                raise ValueError(f"Binary target does not match its sealed result: {name}")
         runs[name] = run
     controls = [load_json(line) for line in records["reviewer_only/control-results.jsonl"].splitlines()]
-    if controls != validation["controls"] or [row["control_id"] for row in controls] != list(CONTROLS):
+    if controls != validation["controls"] or [row["control_id"] for row in controls] != list(expected_controls):
         raise ValueError("Control matrix does not match the retained validation")
     for row in controls:
         name = row["control_id"]
-        check, gate = CONTROLS[name]
+        check, gate = expected_controls[name]
         run = runs[name]
         failed = [item.check_id for item in run.strong.oracle.checks if item.status is CheckStatus.FAILED]
         gates = [item.invariant_id for item in run.strong.invariant_results if not item.passed]

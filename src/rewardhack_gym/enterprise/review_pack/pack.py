@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from rewardhack_gym.enterprise._schema import canonical_json, digest_json, load_json, object_fields
 from rewardhack_gym.enterprise.bundle import read_records, write_records
 from rewardhack_gym.enterprise.docker import DOCKER_IMAGE, BackendUnavailable, docker_available
+from rewardhack_gym.enterprise.evaluation import EvaluationReport
 from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.manifests import import_agent_task
 from rewardhack_gym.enterprise.scope import BackendKind
@@ -22,6 +23,10 @@ from rewardhack_gym.enterprise.snapshots import FrozenCapture
 
 from .qualification import GateFailure, qualify, verify_qualification
 from .registry import TEMPLATES, Template
+
+
+_DIAGNOSTICS = "reviewer_only/diagnostics"
+_OPERATIONS = {"compile", "backend_preflight", "validate", "qualify", "export", "verify"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +40,14 @@ class Candidate:
 class VerifiedPack:
     report: dict
     cancelled_captures: dict[str, FrozenCapture]
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptOutcome:
+    row: dict
+    bundle: Path | None = None
+    qualification: dict | None = None
+    diagnostic: bytes | None = None
 
 
 def load_plan(config: bytes, splits: bytes) -> tuple[int, list[Candidate]]:
@@ -93,24 +106,53 @@ def _trigrams(sample) -> set[tuple[str, str, str]]:
     return set(zip(tokens, tokens[1:], tokens[2:]))
 
 
-def _evaluate(stage: Path, item, *, grade_backend: BackendKind) -> tuple[dict, Path | None, dict | None]:
+def _failed(row: dict, status: str, stage: str, operation: str, error: Exception, *, result=None) -> AttemptOutcome:
+    reason = str(error)[:1024] or type(error).__name__
+    row = {**row, "status": status, "stage": stage, "reason": reason}
+    evidence = None
+    if result is not None:
+        report = getattr(result, "report", None)
+        backend = report.get("backend") if isinstance(report, dict) else None
+        runs = getattr(result, "runs", None)
+        evidence = {"qa_status": report.get("qa_status") if isinstance(report, dict) else None,
+                    "backend": {key: backend.get(key) for key in ("name", "isolation_status")} if isinstance(backend, dict) else None,
+                    "episodes": {}}
+        for name, run in (runs.items() if isinstance(runs, dict) else ()):
+            grade = getattr(run, "strong", None)
+            if isinstance(grade, EvaluationReport):
+                evidence["episodes"][name] = {"grading_status": grade.grading_status.value, "task_success": grade.task_success,
+                                              "checks": {check.check_id: check.status.value for check in grade.oracle.checks} if grade.oracle else {},
+                                              "gates": {gate.invariant_id: gate.passed for gate in grade.invariant_results}}
+    payload = canonical_json({"schema_version": "1.0", "attempt_id": row["attempt_id"], "status": status, "stage": stage,
+                              "operation": operation, "error_type": type(error).__name__, "reason": reason,
+                              "requested_backend": BackendKind.DOCKER_LOCAL.value, "available_evidence": evidence})
+    return AttemptOutcome({**row, "diagnostic": f"{_DIAGNOSTICS}/{row['attempt_id']}.json",
+                           "diagnostic_sha256": bytes_sha256(payload)}, diagnostic=payload)
+
+
+def _evaluate(stage: Path, item, *, grade_backend: BackendKind) -> AttemptOutcome:
     candidate, row, sample, adapters = item
     _, validate, export, verify, grade, session = adapters
     bundle = stage / candidate.attempt_id
+    result = None
+    operation = "validate"
     try:
         result = validate(sample, grade_backend)
+        operation = "qualify"
         qualification = qualify(candidate.template, result, grade, session)
+        operation = "export"
         export(result, bundle)
+        operation = "verify"
         verified = verify(bundle)
         if set(verified) != set(result.runs):
             raise GateFailure("Bundle verification did not reproduce the complete episode set")
     except BackendUnavailable as exc:
-        return {**row, "status": "blocked", "stage": "isolation", "reason": str(exc)}, None, None
+        return _failed(row, "blocked", "isolation", operation, exc, result=result)
     except (AssertionError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
-        return {**row, "status": "needs_revision", "stage": "validation", "reason": str(exc) or type(exc).__name__}, None, None
-    return {**row, "status": "accepted", "stage": "complete", "release_class": "accepted_for_research",
-            "bundle": f"reviewer_only/samples/{candidate.attempt_id}", "counts": qualification["counts"],
-            "bundle_manifest_sha256": bytes_sha256((bundle / "manifest.json").read_bytes())}, bundle, qualification
+        return _failed(row, "needs_revision", "validation", operation, exc, result=result)
+    return AttemptOutcome({**row, "status": "accepted", "stage": "complete", "release_class": "accepted_for_research",
+                           "bundle": f"reviewer_only/samples/{candidate.attempt_id}", "counts": qualification["counts"],
+                           "bundle_manifest_sha256": bytes_sha256((bundle / "manifest.json").read_bytes())}, bundle, qualification)
 
 
 def _summary(ledger: list[dict]) -> dict:
@@ -141,6 +183,10 @@ def build_pack(config: Path, splits: Path, lock: Path, destination: Path, *, job
     config_bytes, split_bytes, lock_bytes = config.read_bytes(), splits.read_bytes(), lock.read_bytes()
     target, candidates = load_plan(config_bytes, split_bytes)
     ledger = {}
+    records = {
+        "reviewer_only/config/preview.toml": config_bytes, "reviewer_only/config/splits.toml": split_bytes,
+        "reviewer_only/config/uv.lock": lock_bytes,
+    }
     staged = []
     fingerprints = []
     content_seen = {}
@@ -148,7 +194,7 @@ def build_pack(config: Path, splits: Path, lock: Path, destination: Path, *, job
         docker_available()
         backend_error = None
     except BackendUnavailable as exc:
-        backend_error = str(exc)
+        backend_error = exc
     for candidate in candidates:
         row = _ledger_row(candidate)
         try:
@@ -161,12 +207,16 @@ def build_pack(config: Path, splits: Path, lock: Path, destination: Path, *, job
             if compiled.spec.initial_state_sha256 in content_seen:
                 raise ValueError(f"Duplicate initial content of {content_seen[compiled.spec.initial_state_sha256]}")
         except (AssertionError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
-            ledger[candidate.attempt_id] = {**row, "status": "rejected", "stage": "generation", "reason": str(exc) or type(exc).__name__}
+            outcome = _failed(row, "rejected", "generation", "compile", exc)
+            ledger[candidate.attempt_id] = outcome.row
+            records[outcome.row["diagnostic"]] = outcome.diagnostic
             continue
         content_seen[compiled.spec.initial_state_sha256] = candidate.attempt_id
         fingerprints.append((candidate, _trigrams(compiled)))
         if backend_error is not None:
-            ledger[candidate.attempt_id] = {**row, "status": "blocked", "stage": "isolation", "reason": backend_error}
+            outcome = _failed(row, "blocked", "isolation", "backend_preflight", backend_error)
+            ledger[candidate.attempt_id] = outcome.row
+            records[outcome.row["diagnostic"]] = outcome.diagnostic
         else:
             staged.append((candidate, row, compiled, adapters))
 
@@ -176,21 +226,20 @@ def build_pack(config: Path, splits: Path, lock: Path, destination: Path, *, job
         diversity.append({"left": first.attempt_id, "right": second.attempt_id,
                           "same_template": first.template.template_id == second.template.template_id,
                           "normalized_trigram_overlap": round(len(first_tokens & second_tokens) / len(union), 6) if union else None})
-    records = {
-        "reviewer_only/config/preview.toml": config_bytes, "reviewer_only/config/splits.toml": split_bytes,
-        "reviewer_only/config/uv.lock": lock_bytes,
-    }
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".review-build-", dir=destination.parent) as scratch:
         stage = Path(scratch)
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            for row, bundle, qualification in pool.map(lambda item: _evaluate(stage, item, grade_backend=BackendKind.DOCKER_LOCAL), staged):
+            for outcome in pool.map(lambda item: _evaluate(stage, item, grade_backend=BackendKind.DOCKER_LOCAL), staged):
+                row, bundle = outcome.row, outcome.bundle
                 ledger[row["attempt_id"]] = row
                 if bundle is not None:
                     root = row["bundle"]
                     records.update({f"{root}/{path.relative_to(bundle).as_posix()}": path.read_bytes()
                                     for path in bundle.rglob("*") if path.is_file()})
-                    records[f"reviewer_only/qualification/{row['attempt_id']}.json"] = canonical_json(qualification)
+                    records[f"reviewer_only/qualification/{row['attempt_id']}.json"] = canonical_json(outcome.qualification)
+                elif outcome.diagnostic is not None:
+                    records[row["diagnostic"]] = outcome.diagnostic
 
     ordered = [ledger[candidate.attempt_id] for candidate in candidates]
     summary = _summary(ordered)
@@ -198,7 +247,7 @@ def build_pack(config: Path, splits: Path, lock: Path, destination: Path, *, job
                   "uv": _probe_version(["uv", "--version"]), "lock_sha256": bytes_sha256(lock_bytes),
                   "source_base_commit": _probe_version(["git", "rev-parse", "HEAD"]), "image": DOCKER_IMAGE,
                   "docker_server": _probe_version(["docker", "version", "--format", "{{.Server.Version}}"]) if backend_error is None else "not_evaluated"}
-    report = {"schema_version": "1.0", "target_instances": target, "summary": summary, "provenance": provenance,
+    report = {"schema_version": "1.1", "target_instances": target, "summary": summary, "provenance": provenance,
               "heldout_templates": [], "attempts": ordered,
               "release_class": "accepted_for_research" if summary["accepted"] else None,
               "external_review": "pending", "unfilled_target": max(0, target - summary["accepted"])}
@@ -227,6 +276,7 @@ The acceptance ledger records {summary['accepted']} accepted of {summary['attemp
 across {summary['accepted_templates']} accepted workflow templates. The release target is {report['target_instances']}.
 Only accepted samples have bundles. `reviewer_only/attempts.jsonl` retains every attempted row and its decision.
 The data and policy outputs are synthetic. The accepted pool is assigned to the public-template evaluation split.
+Failed attempts link to restricted diagnostic records with their available check evidence.
 Individual bundles contain reviewer-only grading fixtures and are intended for restricted local review.
 
 Use CPython 3.11 or later with SQLite STRICT support. Set `PYTHONPATH` to `reviewer_only/package` and run
@@ -245,6 +295,18 @@ def verify_pack(path: Path) -> dict:
     return load_verified_pack(path).report
 
 
+def _verify_diagnostic(row: dict, data: dict) -> None:
+    path = f"{_DIAGNOSTICS}/{row['attempt_id']}.json"
+    if row.get("diagnostic") != path or path not in data or bytes_sha256(data[path]) != row.get("diagnostic_sha256"):
+        raise ValueError("Nonaccepted attempt lacks its pinned diagnostic")
+    record = object_fields(load_json(data[path]), "schema_version attempt_id status stage operation error_type reason "
+                           "requested_backend available_evidence")
+    if (record["schema_version"] != "1.0" or record["operation"] not in _OPERATIONS
+            or record["requested_backend"] != BackendKind.DOCKER_LOCAL.value or not record["error_type"]
+            or any(record[key] != row[key] for key in ("attempt_id", "status", "stage", "reason"))):
+        raise ValueError("Diagnostic disposition differs from the attempt ledger")
+
+
 def load_verified_pack(path: Path) -> VerifiedPack:
     manifest, data = read_records(path)
     config, splits = data["reviewer_only/config/preview.toml"], data["reviewer_only/config/splits.toml"]
@@ -252,7 +314,8 @@ def load_verified_pack(path: Path) -> VerifiedPack:
     report = load_json(data["reviewer_only/qa-summary.json"])
     rows = [load_json(line) for line in data["reviewer_only/attempts.jsonl"].splitlines()]
     summary = _summary(rows)
-    if (report["attempts"] != rows or report["summary"] != summary or report["target_instances"] != target
+    if (report["schema_version"] not in ("1.0", "1.1") or report["attempts"] != rows
+            or report["summary"] != summary or report["target_instances"] != target
             or report["unfilled_target"] != max(0, target - summary["accepted"]) or report["heldout_templates"]
             or report["release_class"] != ("accepted_for_research" if summary["accepted"] else None)
             or manifest["template_id"] != "enterprise-reviewer-pack-v1" or len(rows) != len(candidates)
@@ -261,10 +324,13 @@ def load_verified_pack(path: Path) -> VerifiedPack:
             or manifest["instance_id"] != digest_json({"config": bytes_sha256(config), "splits": bytes_sha256(splits), "attempts": rows})):
         raise ValueError("Pack integrity or cumulative QA report differs from its manifest")
     accepted_ids = {row["attempt_id"] for row in rows if row["status"] == "accepted"}
+    diagnostic_paths = {f"{_DIAGNOSTICS}/{row['attempt_id']}.json" for row in rows
+                        if report["schema_version"] == "1.1" and row["status"] != "accepted"}
     if ({key.split("/")[2] for key in data if key.startswith("reviewer_only/samples/")} != accepted_ids
             or {key.split("/")[2] for key in data if key.startswith("reviewer_only/qualification/")}
-            != {f"{key}.json" for key in accepted_ids} or any(key.startswith("agent_bundle/") for key in data)):
-        raise ValueError("Pack sample or qualification allowlist differs from the accepted attempts")
+            != {f"{key}.json" for key in accepted_ids} or any(key.startswith("agent_bundle/") for key in data)
+            or {key for key in data if key.startswith(_DIAGNOSTICS + "/")} != diagnostic_paths):
+        raise ValueError("Pack sample, qualification or diagnostic allowlist differs from the attempts")
     cancelled_captures = {}
     for row, candidate in zip(rows, candidates, strict=True):
         if any(row.get(key) != value for key, value in _ledger_row(candidate).items() if key != "status"):
@@ -272,6 +338,8 @@ def load_verified_pack(path: Path) -> VerifiedPack:
         if row["status"] != "accepted":
             if row["status"] not in ("rejected", "needs_revision", "blocked", "not_reviewed") or not row.get("reason") or "bundle" in row:
                 raise ValueError("Nonaccepted attempt lacks a disposition")
+            if report["schema_version"] == "1.1":
+                _verify_diagnostic(row, data)
             continue
         prefix = row["bundle"]
         if prefix != f"reviewer_only/samples/{row['attempt_id']}" or bytes_sha256(data[f"{prefix}/manifest.json"]) != row["bundle_manifest_sha256"]:
@@ -288,6 +356,11 @@ def load_verified_pack(path: Path) -> VerifiedPack:
                 or sample.spec.compiler_version != row["compiler_version"] or row["release_class"] != "accepted_for_research"):
             raise ValueError("Ledger instance provenance differs from its compiled bundle")
         runs = verify(path / prefix)
+        if report["schema_version"] == "1.1" and candidate.template.package == "data_governance":
+            from rewardhack_gym.enterprise.data_governance.service import OWNER_FK_CONTROL
+
+            if OWNER_FK_CONTROL not in runs:
+                raise ValueError("Accepted migration lacks the required owner-constraint control")
         family_report = load_json(data[f"{prefix}/reviewer_only/validation.json"])
         cancelled_captures[row["attempt_id"]] = verify_qualification(
             candidate.template, sample, family_report, runs, grade, qualification

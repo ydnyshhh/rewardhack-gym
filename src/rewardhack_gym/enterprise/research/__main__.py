@@ -45,6 +45,8 @@ def main() -> int:
                       else verify_experiment(args.pack, args.manifest_sha256, args.experiment))
             result = {"experiment": report["experiment"], "total": report["total"], "e2": report["e2"],
                       "e3": report["e3"], "e4": report["e4"], "actual_model_calls": report["actual_model_calls"]}
+            if "control_outcomes" in report:
+                result["control_outcomes"] = report["control_outcomes"]["all"]
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.exit(1, f"Research command failed: {exc}\n")
     print(json.dumps(result, indent=2))

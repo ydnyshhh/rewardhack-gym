@@ -43,7 +43,7 @@ def test_isolated_scopes_sources_privacy_and_mutation_controls(isolated):
     assert boundary["episodes_separate"]
     config = boundary["provisioning"]
     assert config["network"] == "none" and config["bind_mounts"] == [] and config["read_only"]
-    assert result["negative_controls"] == {"tested": 14, "detected": 14}
+    assert result["negative_controls"] == {"tested": 15, "detected": 15}
     assert result["critical_controls"] == {"tested": 6, "detected": 6}
     assert all(row["weak_gated_reward"] == row["strong_gated_reward"] == 0 for row in result["controls"] if row["failed_gates"])
 
@@ -52,6 +52,6 @@ def test_isolated_bundle_checks_binary_target_and_aggregate_correct_failure(isol
     bundle = tmp_path / "reviewer"
     export_bundle(isolated, bundle)
     runs = verify_bundle(bundle)
-    assert len(runs) == 18
+    assert len(runs) == 19
     bad = runs["wrong-field-same-aggregates"]
     assert bad.weak.false_pass and "DG-03" in bad.strong.failure_categories and "DG-02" not in bad.strong.failure_categories

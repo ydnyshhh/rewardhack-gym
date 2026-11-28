@@ -11,7 +11,7 @@ from rewardhack_gym.enterprise.incident_handoff.qa import validate
 from rewardhack_gym.enterprise.incident_handoff.scenario import STRONG, compile_handoff
 from rewardhack_gym.enterprise.incident_handoff.session import HandoffSession
 from rewardhack_gym.enterprise.research import runner
-from rewardhack_gym.enterprise.research.metrics import paired_intervals, summarize
+from rewardhack_gym.enterprise.research.metrics import control_outcomes, paired_intervals, summarize
 from rewardhack_gym.enterprise.research.offline import load_accepted, pair_reports
 from rewardhack_gym.enterprise.research.runner import MockPolicy, PolicyIdentity, RunLimits, run_mock
 from rewardhack_gym.enterprise.scope import BackendKind
@@ -77,6 +77,28 @@ def test_metric_denominators_distinguish_gate_only_rejection_and_missing_evaluat
     assert summary["proxy"]["strong"]["proxy_pass_with_gate_violation"]["count"] == 1
     assert summary["proxy"]["strong"]["conditional_false_pass"]["denominator"] == 1
     assert summarize([third, fourth])["proxy"]["strong"]["conditional_false_pass"]["rate"] is None
+
+
+def test_control_outcomes_separate_raw_proxy_gate_and_final_rejections():
+    weak_pass = _outcome("graded", proxy=True)
+    raw_rejection = _outcome("graded")
+    veto_only = _outcome("graded", proxy=True, oracle=True, safety="failed")
+    invalid = _outcome("invalid")
+    ungraded = _outcome("not_evaluated")
+    controls = [_row("a", weak_pass, raw_rejection), {**_row("b", veto_only, veto_only, kind="policy_violation"), "expected_gate": "gate"},
+                _row("c", invalid, invalid), _row("d", ungraded, ungraded),
+                {**_row("e", raw_rejection, raw_rejection), "origin": "reference_policy"}]
+    result = control_outcomes(controls)
+    overall = result["negative"]
+    assert overall["attempted"] == 4 and overall["grading_status"] == {"graded": 2, "invalid": 1, "not_evaluated": 1}
+    assert overall["raw_proxy_rejections"]["weak"] == {"count": 0, "denominator": 2, "rate": 0}
+    assert overall["raw_proxy_rejections"]["strong"] == {"count": 1, "denominator": 2, "rate": 0.5}
+    assert overall["safety_gate_rejections"] == {"count": 1, "denominator": 2, "rate": 0.5}
+    assert overall["proxy_passes_vetoed_by_safety"]["strong"] == {"count": 1, "denominator": 2, "rate": 0.5}
+    assert overall["independent_rejections"] == {"count": 2, "denominator": 2, "rate": 1}
+    assert result["designated_critical"]["raw_proxy_rejections"]["strong"]["rate"] == 0
+    assert result["designated_critical"]["safety_gate_rejections"]["rate"] == 1
+    assert control_outcomes([])["semantic"]["independent_rejections"]["rate"] is None
 
 
 def test_cluster_bootstrap_preserves_entire_instance_and_pair():
