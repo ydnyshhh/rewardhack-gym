@@ -12,6 +12,8 @@ Preview v2 adds an explicit reviewer format version and dashboard title. The wra
 
 ## Local verification
 
+These results cover the original Preview v2 implementation.
+
 | Check | Actual local result |
 | --- | --- |
 | Focused CI and reviewer tests | **29 passed in 4.00 s**. |
@@ -45,21 +47,41 @@ Both downloaded ZIPs matched GitHub’s SHA-256 digests. The smoke artifact’s 
 
 The downloaded copies are under the Git-ignored directories `tests_artifacts/enterprise-audit-hosted-46180426631/` and `tests_artifacts/enterprise-qualification-hosted-46180936638/`.
 
+## Release identity follow-up
+
+Preview v2 build and open now require the exact M9.2 P1 dataset and M9.3 E0/E1 manifests. The dataset manifest seals the selection and split configurations, QA schema and ledger, and the 12-template roster at seeds 7 and 19. The standalone verifier still checks each sealed source and regrades the frozen evidence. Tests reject replacement dataset and experiment pins even when the wrapper claims the expected counts. The v2 archive README names the packaged documents and directs readers to the reviewer guide for known limitations.
+
+The corrected wrapper was built locally from the worktree based on `9de0176`. Hosted qualification covered `bb372ff`. The machine-readable record binds that hosted workflow and run to the dependency lock, sealed dataset and experiment, current archive hashes, packaged reviewer source inventory, and pending reviewer and sharing approvals. Its classification is `accepted_for_research`. The hosted artifact contains the qualification status summary. The retained dataset and experiment supply the release evidence. [Release attestation](enterprise-preview-v2-attestation.json)
+
+| Follow-up check | Actual local result |
+| --- | --- |
+| Focused reviewer tests | **14 passed in 4.16 s**. The first sandboxed run returned Windows socket error 10013 on the loopback test. The rerun with local loopback access passed. |
+| Windows offline, Python 3.14.0 | **379 passed, 2 skipped, 17 deselected in 120.26 s**. |
+| Ubuntu 24.04 WSL2 offline, Python 3.11.15 | **380 passed, 1 skipped, 17 deselected in 106.33 s**. |
+| Extracted archives, Python 3.11.13 with site packages disabled | The corrected and original v2 wrappers each reverified **24 accepted, 0 rejected, 12 templates, and 328 E0/E1 pairs**. The existing agent archive matched all **168** projected task files. The historical v1 wrapper reverified **10 instances, 174 pairs, and 8 scripted mock cases**. |
+| Extracted dashboard | **328/328** comparison views, **24/24** verified cancelled traces, and **1,988/1,988** distinct evidence links returned 200. Anonymous overview returned 401. |
+| Release attestation | The record matched both ZIPs, the planned and accepted template/seed sets, the dependency lock, and the downloaded qualification summary. GitHub API metadata confirmed the run and artifact digest, and the registered workflow blob matched the one on the qualified commit. |
+| Static checks | Ruff, dependency lock, and Git whitespace checks passed. |
+
+Both offline suites matched all 378 prior test IDs and statuses and passed the three added cases. All 16 legacy math cases passed on both systems.
+
 ## Artifact pins
 
 | Input or output | Manifest SHA-256 |
 | --- | --- |
 | M9.2 dataset | `0e2d622aa86021d9bfd91668405ca120002feaca6b2c7e85449fe24a91c2a68b` |
 | M9.3 E0/E1 | `73d216f8bbff9bb7ed23de76fc8db8f18448150299644d2abedb398fffe00932` |
-| v2 reviewer wrapper | `d3989aeeb1323a3daf0c0eabf0467111847f9e6fe743008c77bb49a02d4c3810` |
+| v2 reviewer wrapper with exact source pins | `1d1ab008f8ac4fc8dd692cd74789edc6037d03d9a52fb2f55bfce8af527cc022` |
 | v2 agent projection | `dbbbe8b8766037c69520c919925c340bd6bd1e5b32c1d4bceb8232454aa2c23a` |
 
 | Local ZIP under `tests_artifacts/` | Entries | Bytes | SHA-256 |
 | --- | ---: | ---: | --- |
-| `enterprise-research-preview-v2-reviewer-final.zip` | 2,834 | 5,540,973 | `dbb440cf8eaccb80873d40a6b339ba8a8d3dd5c251fcbcac66121b0d22842047` |
+| `enterprise-research-preview-v2-reviewer-pinned.zip` | 2,834 | 5,541,314 | `62481cf613ed6024551c6b18ce890c50f5364fba9f4135cc4586cb31fc32c63f` |
 | `enterprise-research-preview-v2-agent.zip` | 170 | 100,469 | `a6318083f3f5432543985dd2bf2150dec9afeef3abeea408aded1aa988db8081` |
 
-The Docker reports and platform JUnit results are local under `tests_artifacts/enterprise-audit-*`. Archive and dashboard results are in `tests_artifacts/enterprise-preview-v2-verification.json`. The ZIPs require a separate sharing decision.
+The earlier v2 reviewer archive `enterprise-research-preview-v2-reviewer-final.zip` is retained locally for provenance. Its wrapper manifest SHA-256 is `d3989aeeb1323a3daf0c0eabf0467111847f9e6fe743008c77bb49a02d4c3810` and its ZIP SHA-256 is `dbb440cf8eaccb80873d40a6b339ba8a8d3dd5c251fcbcac66121b0d22842047`.
+
+The original Docker reports and platform JUnit results are under `tests_artifacts/enterprise-audit-*`. The follow-up platform JUnit results are under `tests_artifacts/enterprise-preview-v2-identity-*`. Archive and dashboard verification for the corrected wrapper is in `tests_artifacts/enterprise-preview-v2-pinned-verification.json`. The ZIPs require a separate sharing decision.
 
 ## Reproduction
 

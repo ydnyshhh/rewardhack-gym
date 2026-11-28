@@ -216,6 +216,8 @@ def test_versioned_reviewer_release_preserves_legacy_and_names_v2(monkeypatch, t
         "accepted_by_family": dict.fromkeys(("iam", "incident-response", "sre", "data-governance"), 6),
     }}, experiment={"total": {"instances": 24, "attempted": 328}})
     inputs = {"m5": {"manifest.json": b"dataset"}, "e0-e1": {"manifest.json": b"experiment"}}
+    pack_pin, experiment_pin = (bytes_sha256(inputs[key]["manifest.json"]) for key in ("m5", "e0-e1"))
+    monkeypatch.setattr(release, "V2_SOURCE_PINS", {"dataset": pack_pin, "e0-e1": experiment_pin})
     visits = []
 
     def read(pack, *args):
@@ -225,8 +227,8 @@ def test_versioned_reviewer_release_preserves_legacy_and_names_v2(monkeypatch, t
     monkeypatch.setattr(release, "read_sources", read)
     repo = Path(__file__).resolve().parents[2]
     bundle = tmp_path / "release"
-    pin = release.assemble(bundle, repo / "docs/enterprise", tmp_path / "pack", "pack-pin", tmp_path / "experiment",
-                           "experiment-pin", license_file=repo / "LICENSE", version=version)
+    pin = release.assemble(bundle, repo / "docs/enterprise", tmp_path / "pack", pack_pin, tmp_path / "experiment",
+                           experiment_pin, license_file=repo / "LICENSE", version=version)
     opened = release.open_release(bundle, pin)
     label, key, title = ((release.RELEASE_V2, "dataset", release.RELEASE_TITLE_V2) if version == 2
                          else (release.RELEASE, "m5", None))
@@ -235,6 +237,39 @@ def test_versioned_reviewer_release_preserves_legacy_and_names_v2(monkeypatch, t
     assert visits[-1] == bundle / "reviewer_only" / "sources" / key
     expected_docs = release.DOCS_V2 if version == 2 else release.DOCS
     assert set(opened.docs) == set(expected_docs)
+    readme = (bundle / "README.md").read_text(encoding="utf-8")
+    if version == 2:
+        for name in (*expected_docs, "qa_summary.json"):
+            assert name in readme and (bundle / "reviewer_only" / name).is_file()
+        assert "known_limitations.md" not in readme
+    else:
+        assert "known limitations and QA summary" in readme
+
+
+@pytest.mark.parametrize("source", ["dataset", "e0-e1", "mock"])
+def test_preview_v2_rejects_substituted_sources_before_reading_them(monkeypatch, tmp_path, source):
+    from rewardhack_gym.enterprise.reviewer import release
+
+    def read(*args):
+        pytest.fail("Unexpected source was opened")
+
+    monkeypatch.setattr(release, "read_sources", read)
+    replacement = bytes_sha256(b"another release with the same counts")
+    pins = {**release.V2_SOURCE_PINS, source: replacement}
+    mock = (tmp_path / "mock", pins["mock"]) if "mock" in pins else (None, None)
+    with pytest.raises(ValueError, match="requires the pinned dataset and E0/E1 manifests"):
+        release.assemble(tmp_path / "output", tmp_path, tmp_path / "pack", pins["dataset"],
+                         tmp_path / "experiment", pins["e0-e1"], *mock, version=2)
+
+    bundle = tmp_path / "external"
+    pin = release._write_bundle(bundle, {
+        "reviewer_only/release.json": canonical_json({"schema_version": "2.0", "sources": pins}),
+        "reviewer_only/qa_summary.json": canonical_json({
+            "summary": {"attempted": 24, "accepted": 24, "accepted_templates": 12},
+        }),
+    }, release.RELEASE_V2, [])
+    with pytest.raises(ValueError, match="requires the pinned dataset and E0/E1 manifests"):
+        release.open_release(bundle, pin)
 
 
 def test_preview_v2_rejects_the_historical_selection():

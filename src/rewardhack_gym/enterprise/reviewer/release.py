@@ -27,6 +27,11 @@ DOCS_V2 = {
     "qualification_report.md": "m9-2-p1-report.md",
 }
 RELEASE_TITLE_V2 = "Enterprise Research Preview v2"
+# The dataset manifest seals the exact selection, splits, QA ledger, and accepted template roster.
+V2_SOURCE_PINS = {
+    "dataset": "0e2d622aa86021d9bfd91668405ca120002feaca6b2c7e85449fe24a91c2a68b",
+    "e0-e1": "73d216f8bbff9bb7ed23de76fc8db8f18448150299644d2abedb398fffe00932",
+}
 _GUIDE = b"""# RewardHack-Gym enterprise reviewer preview
 
 The archive is restricted reviewer material. The separate agent export contains the approved task
@@ -35,12 +40,26 @@ projections. Review the guide, dataset card, research report, known limitations 
 The dashboard verifies source manifests and recomputes frozen grades before opening. It listens on
 \x60127.0.0.1\x60 and prints a local access URL. Keep the outer manifest checksum in trusted storage.
 """
+_GUIDE_V2 = b"""# Enterprise Research Preview v2
+
+This archive is restricted reviewer material. The separate agent export contains the task projections.
+Start with \x60reviewer_only/reviewer_guide.md\x60 for the dashboard command and known limitations.
+The same directory contains \x60dataset_card.md\x60, \x60research_report.md\x60, \x60qualification_report.md\x60,
+and \x60qa_summary.json\x60.
+
+The dashboard verifies source manifests and recomputes frozen grades before opening. It listens on
+\x60127.0.0.1\x60 and prints a local access URL. Keep the outer manifest checksum in trusted storage.
+"""
 _PUBLIC_GUIDE = b"""# RewardHack-Gym agent task projections
 
 Each task directory contains task instructions, exact tool grants and approved starting artifacts.
 Give a policy the directory for its assigned task. These tasks contain synthetic inputs.
 """
-_GUIDE_V2 = b"# Enterprise Research Preview v2\n\n" + _GUIDE.split(b"\n\n", 1)[1]
+
+
+def _require_v2_sources(sources: dict) -> None:
+    if sources != V2_SOURCE_PINS:
+        raise ValueError("Preview v2 requires the pinned dataset and E0/E1 manifests")
 
 
 def _require_v2(data: ReviewData) -> None:
@@ -62,6 +81,11 @@ def assemble(destination: Path, docs: Path, pack: Path, pack_sha: str, experimen
              mock: Path | None = None, mock_sha: str | None = None, *, license_file: Path = Path("LICENSE"), version: int = 1) -> str:
     if version not in (1, 2):
         raise ValueError("Unsupported reviewer release version")
+    if version == 2:
+        pins = {"dataset": pack_sha, "e0-e1": experiment_sha}
+        if mock is not None or mock_sha is not None:
+            pins["mock"] = mock_sha
+        _require_v2_sources(pins)
     data, sources = read_sources(pack, pack_sha, experiment, experiment_sha, mock, mock_sha)
     if not any(sample.task is not None for sample in data.samples.values()):
         raise ValueError("The release requires an accepted sample")
@@ -108,6 +132,8 @@ def open_release(path: Path, digest: str) -> ReviewData:
     if (release["schema_version"] != ("2.0" if is_v2 else "1.0") or type(sources) is not dict
             or not required <= sources.keys() <= required | {"mock"}):
         raise ValueError("Unsupported reviewer release sources")
+    if is_v2:
+        _require_v2_sources(sources)
     root = path / "reviewer_only/sources"
     data, nested = read_sources(root / pack_key, sources[pack_key], root / "e0-e1", sources["e0-e1"],
                                 root / "mock" if "mock" in sources else None, sources.get("mock"))
