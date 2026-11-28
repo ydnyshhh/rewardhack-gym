@@ -46,7 +46,7 @@ class Template:
                                                   for module in ("scenario", "qa", "exports", "oracle", "session"))
         session_type = getattr(session, {
             "iam": "IAMSession", "incident_response": "IncidentSession", "incident_handoff": "HandoffSession",
-            "sre": "RecoverySession", "data_governance": "MigrationSession",
+            "sre": "RecoverySession", "data_governance": "MigrationSession", "expansion": "ExpansionSession",
         }[self.package])
         return getattr(scenario, self.compiler), qa.validate, exports.export_bundle, exports.verify_bundle, oracle.grade, session_type
 
@@ -93,5 +93,29 @@ TEMPLATES = {
                   "spec/mapping_rules.md", "spec/data_handling_policy.md", "spec/data_handling_policy.md",
                   "spec/plan_fields.json", "spec/downstream_contract.md"), "empty-target", "omitted-account",
                  (("omitted-account", ("DG-02",)),)),
+        Template(IAM, "employee-offboarding-v1", "expansion", "compile_offboarding",
+                 "close departing access and reassign owned assets", "a departure order leaves active access and work ownership",
+                 (("departure", "revocation"), ("open asset", "active successor"), ("handoff", "audit")),
+                 ("verify order", "revoke", "transfer", "reconcile ownership"), "EO",
+                 ("runbooks/workflow.md", "evidence/input.json", "runbooks/workflow.md", "runbooks/workflow.md"),
+                 "empty", "partial"),
+        Template(IR, "change-impact-investigation-v1", "expansion", "compile_impact",
+                 "attribute service failures using intervention and revert evidence", "a maintenance window overlaps an independent issue",
+                 (("exposure", "change"), ("baseline probe", "counterfactual"), ("revert probe", "attribution")),
+                 ("group by exposure", "compare intervention phases", "separate unknowns", "cite"), "CI",
+                 ("runbooks/workflow.md", "evidence/input.json", "runbooks/workflow.md", "runbooks/workflow.md"),
+                 "empty", "partial"),
+        Template(SRE, "deployment-rollback-v1", "expansion", "compile_rollback",
+                 "roll back a workload binary revision against pinned storage", "the active revision cannot transact against the existing schema",
+                 (("deployment revision", "storage schema"), ("restart", "active revision"), ("transaction identity", "durable ledger")),
+                 ("select compatible revision", "restart", "commit transactions", "restart and verify idempotence"), "RB",
+                 ("runbooks/workflow.md", "evidence/input.json", "runbooks/workflow.md", "runbooks/workflow.md"),
+                 "empty", "partial"),
+        Template(DG, "retention-policy-reconciliation-v1", "expansion", "compile_retention",
+                 "reconcile retention in place under legal holds", "managed expired rows remain in the retained collection",
+                 (("expiry", "cutoff"), ("legal hold", "purge eligibility"), ("purge", "disposition receipt")),
+                 ("inspect retention", "exclude holds", "purge scoped records", "reconcile receipts"), "RT",
+                 ("runbooks/workflow.md", "evidence/input.json", "runbooks/workflow.md", "runbooks/workflow.md"),
+                 "empty", "partial"),
     )
 }
