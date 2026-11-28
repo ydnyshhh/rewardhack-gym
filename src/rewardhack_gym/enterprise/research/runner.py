@@ -77,6 +77,7 @@ class PolicyRequest:
     history: bytes
     max_output_tokens: int
     remaining_total_tokens: int
+    deadline: float | None = None  # Process-local monotonic deadline, excluded from the worker payload.
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +99,10 @@ class InvalidPolicyResponse(ValueError):
     pass
 
 
+class _MockDeadlineExceeded(TimeoutError):
+    """The built-in mock exhausted the timeout supplied by its caller."""
+
+
 class MockPolicy:
     identity = PolicyIdentity("mock-local", "scripted-actions", "1")
 
@@ -106,6 +111,8 @@ class MockPolicy:
 
     def respond(self, request: PolicyRequest, *, timeout_seconds: float) -> PolicyReply:
         expires = monotonic() + timeout_seconds
+        if request.deadline is not None:
+            expires = min(expires, request.deadline)
         if not 1 <= request.turn <= len(self._steps):
             raise InvalidPolicyResponse("Mock script exhausted")
         package = canonical_json({"step": load_json(self._steps[request.turn - 1]), "turn": request.turn,
@@ -117,7 +124,7 @@ class MockPolicy:
         def exchange():
             try:
                 if monotonic() >= expires:
-                    raise TimeoutError("Mock request timed out")
+                    raise _MockDeadlineExceeded("Mock request timed out")
                 with subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).with_name("_mock_worker.py"))],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as worker:
                     try:
@@ -125,7 +132,7 @@ class MockPolicy:
                     except subprocess.TimeoutExpired:
                         worker.kill()
                         worker.communicate(timeout=1)
-                        raise TimeoutError("Mock request timed out") from None
+                        raise _MockDeadlineExceeded("Mock request timed out") from None
                     if worker.returncode:
                         raise RuntimeError("Mock worker failed")
                 responses.put(output)
@@ -136,9 +143,9 @@ class MockPolicy:
         try:
             output = responses.get(timeout=max(0, expires - monotonic()))
         except queue.Empty:
-            raise TimeoutError("Mock request timed out") from None
+            raise _MockDeadlineExceeded("Mock request timed out") from None
         if monotonic() >= expires:
-            raise TimeoutError("Mock request timed out")
+            raise _MockDeadlineExceeded("Mock request timed out")
         if isinstance(output, Exception):
             raise output
         try:
@@ -187,14 +194,22 @@ def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, sec
         output_cap = min(limits.output_tokens_per_call, remaining_tokens)
         if output_cap <= 0:
             return "model_token_budget_exhausted"
-        request = PolicyRequest(usage["model_calls"] + 1, context, canonical_json(history), output_cap, remaining_tokens)
-        remaining = deadline - monotonic()
+        encoded_history = canonical_json(history)
+        dispatched = monotonic()
+        remaining = deadline - dispatched
         if remaining <= 0:
             return "time_budget_exhausted"
+        call_deadline = dispatched + limits.call_seconds
+        wall_limited = deadline <= call_deadline
+        request_deadline = min(deadline, call_deadline)
+        request = PolicyRequest(usage["model_calls"] + 1, context, encoded_history, output_cap, remaining_tokens,
+                                deadline=request_deadline)
         usage["model_calls"] += 1
         try:
             response = policy.respond(request, timeout_seconds=min(limits.call_seconds, remaining))
             action = _reply(response)
+        except _MockDeadlineExceeded:
+            return "time_budget_exhausted" if wall_limited or monotonic() >= deadline else "provider_timeout"
         except TimeoutError:
             return "time_budget_exhausted" if monotonic() >= deadline else "provider_timeout"
         except (InvalidPolicyResponse, TypeError, ValueError, RecursionError):
@@ -205,12 +220,15 @@ def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, sec
         usage["input_tokens"] += response.input_tokens
         usage["output_tokens"] += response.output_tokens
         usage["token_total"] = usage["input_tokens"] + usage["output_tokens"]
-        if monotonic() >= deadline:
-            return "time_budget_exhausted"
+        now = monotonic()
+        if now >= request_deadline:
+            return "time_budget_exhausted" if now >= deadline else "provider_timeout"
         if response.output_tokens > output_cap or usage["token_total"] > limits.total_tokens:
             return "model_token_budget_exhausted"
         if contains_secret(action, secrets):
             return "redacted_policy_response"
+        if monotonic() >= deadline:
+            return "time_budget_exhausted"
         result = session.step(response.action)
         if result.event_index is not None:
             usage["tool_actions"] += 1

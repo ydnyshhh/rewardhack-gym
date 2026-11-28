@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,6 +156,117 @@ def test_subprocess_timeout_and_policy_errors_are_counted(behavior, limits, expe
     assert run.record["usage"]["responses_with_usage"] == 0
     assert run.record["usage"]["model_calls"] == 1
     assert run.capture.state_json == compiled.initial_state_json
+
+
+def _run_test_policy(policy, limits):
+    return run_mock(compile_handoff(7), HandoffSession, policy, backend=BackendKind.SIMULATOR,
+                    episode_id="mock-test", tool_schema=_TOOLS, limits=limits)
+
+
+@pytest.mark.parametrize(("wall", "call", "expected"), [
+    (0.25, 0.5, "time_budget_exhausted"),
+    (0.5, 0.25, "provider_timeout"),
+    (0.25, 0.25, "time_budget_exhausted"),
+], ids=["wall", "call", "tie"])
+@pytest.mark.parametrize("early_timeout", [True, False], ids=["early-timeout", "reply-at-deadline"])
+def test_mock_queue_uses_shared_deadline_and_remembers_the_limiting_budget(monkeypatch, wall, call, expected, early_timeout):
+    clock = [10.0]
+    monkeypatch.setattr(runner, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runner, "threading", SimpleNamespace(Thread=lambda **_: SimpleNamespace(start=lambda: None)))
+    empty = runner.queue.Empty
+
+    class ControlledQueue:
+        def get(self, *, timeout):
+            assert timeout == 0.125
+            clock[0] += timeout - (0.001 if early_timeout else 0)
+            if early_timeout:
+                raise empty
+            return canonical_json(_LIST)
+
+    monkeypatch.setattr(runner, "queue", SimpleNamespace(Empty=empty, Queue=lambda **_: ControlledQueue()))
+
+    class DelayedMock(MockPolicy):
+        def respond(self, request, *, timeout_seconds):
+            assert request.deadline == 10.25 and timeout_seconds == 0.25
+            clock[0] += 0.125
+            return super().respond(request, timeout_seconds=timeout_seconds)
+
+    run = _run_test_policy(DelayedMock((_LIST,)), replace(_LIMITS, wall_seconds=wall, call_seconds=call))
+    assert run.record["termination"] == expected
+    assert run.record["tool_results"] == []
+    assert run.record["usage"]["model_calls"] == 1
+    assert run.record["usage"]["responses_with_usage"] == run.record["usage"]["tool_actions"] == 0
+    assert run.capture.reason.value == "cancelled"
+
+
+def test_mock_worker_uses_shared_deadline_and_cleans_up_within_existing_limit(monkeypatch):
+    clock = [10.0]
+    interactions = []
+    monkeypatch.setattr(runner, "monotonic", lambda: clock[0])
+
+    def start_worker(target):
+        clock[0] += 0.125
+        target()
+
+    monkeypatch.setattr(runner, "threading", SimpleNamespace(
+        Thread=lambda *, target, daemon: SimpleNamespace(start=lambda: start_worker(target)),
+    ))
+
+    class Worker:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def communicate(self, package=None, *, timeout):
+            interactions.append(("wait", timeout))
+            if package is not None:
+                assert "deadline" not in load_json(package)
+                clock[0] += timeout - 0.001
+                raise runner.subprocess.TimeoutExpired("mock-worker", timeout)
+            return b"", b""
+
+        def kill(self):
+            interactions.append(("kill", None))
+
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: Worker())
+    run = _run_test_policy(MockPolicy((_LIST,)), replace(_LIMITS, wall_seconds=0.25))
+    assert interactions == [("wait", 0.125), ("kill", None), ("wait", 1)]
+    assert run.record["termination"] == "time_budget_exhausted"
+    assert run.record["tool_results"] == [] and run.record["usage"]["tool_actions"] == 0
+
+
+def test_unrelated_early_policy_timeout_retains_its_classification(monkeypatch):
+    monkeypatch.setattr(runner, "monotonic", lambda: 10.0)
+
+    def respond(request, *, timeout_seconds):
+        assert request.deadline == 10.25 and timeout_seconds == 0.25
+        raise TimeoutError("policy raised its own error")
+
+    policy = SimpleNamespace(identity=MockPolicy.identity, respond=respond)
+    run = _run_test_policy(policy, replace(_LIMITS, wall_seconds=0.25))
+    assert run.record["termination"] == "provider_timeout"
+    assert run.record["tool_results"] == [] and run.record["usage"]["tool_actions"] == 0
+
+
+@pytest.mark.parametrize(("wall", "call", "expected"), [
+    (0.25, 0.5, "time_budget_exhausted"), (0.5, 0.25, "provider_timeout"),
+], ids=["wall", "call"])
+def test_runner_blocks_a_policy_reply_at_the_effective_deadline(monkeypatch, wall, call, expected):
+    clock = [10.0]
+    monkeypatch.setattr(runner, "monotonic", lambda: clock[0])
+
+    def respond(request, *, timeout_seconds):
+        assert request.deadline == 10.25 and timeout_seconds == 0.25
+        clock[0] = request.deadline
+        return runner.PolicyReply(runner.ToolAction(**_LIST["action"]), _LIST["input_tokens"], _LIST["output_tokens"])
+
+    policy = SimpleNamespace(identity=MockPolicy.identity, respond=respond)
+    run = _run_test_policy(policy, replace(_LIMITS, wall_seconds=wall, call_seconds=call))
+    assert run.record["termination"] == expected
+    assert run.record["tool_results"] == [] and run.record["usage"]["tool_actions"] == 0
+    assert run.capture.reason.value == "cancelled"
 
 
 def test_secret_response_never_reaches_events_or_tool_state():
