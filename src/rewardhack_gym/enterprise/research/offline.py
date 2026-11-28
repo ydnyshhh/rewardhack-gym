@@ -100,11 +100,15 @@ def _case(sample: AcceptedSample, capture, weak, strong, *, origin: str, kind: s
 
 
 def sample_cases(sample: AcceptedSample) -> list[dict]:
+    return [row for row, _, _ in frozen_cases(sample)]
+
+
+def frozen_cases(sample: AcceptedSample):
+    """Yield the historical row with its verified capture and weak report."""
     if bytes_sha256((sample.directory / "manifest.json").read_bytes()) != sample.row["bundle_manifest_sha256"]:
         raise ValueError("Sample manifest differs from the accepted pack ledger")
     runs = sample.template.load()[3](sample.directory)
     controls = {row["control_id"]: row for row in sample.qualification["controls"]}
-    rows = []
     for name, run in sorted(runs.items()):
         control = controls.get(name)
         if control is None:
@@ -118,10 +122,11 @@ def sample_cases(sample: AcceptedSample) -> list[dict]:
             raise ValueError(f"Empty case differs from the compiled initial state: {name}")
         source = f"{sample.row['bundle']}/reviewer_only/runs/{name}/capture.json"
         _, events = run.capture.verify(sample.compiled.spec.instance_id, sample.compiled.spec.initial_state_sha256)
-        rows.append(_case(sample, run.capture, run.weak, run.strong, origin=origin, kind=kind, source=source,
-                          expected_status=GradingStatus.GRADED, check_ids=control["requirement_ids"] if control else (),
-                          gate=control["expected_gate"] if control else None,
-                          tool_events=sum(event["kind"] == "tool" for event in events)))
+        row = _case(sample, run.capture, run.weak, run.strong, origin=origin, kind=kind, source=source,
+                    expected_status=GradingStatus.GRADED, check_ids=control["requirement_ids"] if control else (),
+                    gate=control["expected_gate"] if control else None,
+                    tool_events=sum(event["kind"] == "tool" for event in events))
+        yield row, run.capture, run.weak
 
     reference = runs["reference-1"]
     invalid = replace(reference.capture, events_jsonl=reference.capture.events_jsonl + b" ")
@@ -130,12 +135,15 @@ def sample_cases(sample: AcceptedSample) -> list[dict]:
                         state_json=sample.compiled.initial_state_json, events_jsonl=("\n".join(malformed["events"]) + "\n").encode(),
                         snapshot_sha256=malformed["snapshot_sha256"])
     qualification_source = f"reviewer_only/qualification/{sample.row['attempt_id']}.json"
-    rows.append(_case(sample, invalid, *grade_snapshot(sample, invalid, retained=reference), origin="validity_fixture",
-                      kind="invalid_snapshot", source=qualification_source, expected_status=GradingStatus.INVALID,
-                      case_id="invalid-events-reference-1"))
-    rows.append(_case(sample, cancelled, *grade_snapshot(sample, cancelled), origin="validity_fixture", kind="cancelled_malformed",
-                      source=qualification_source, expected_status=GradingStatus.NOT_EVALUATED, tool_events=len(malformed["events"]) - 1))
-    return rows
+    weak, strong = grade_snapshot(sample, invalid, retained=reference)
+    row = _case(sample, invalid, weak, strong, origin="validity_fixture",
+                kind="invalid_snapshot", source=qualification_source, expected_status=GradingStatus.INVALID,
+                case_id="invalid-events-reference-1")
+    yield row, invalid, weak
+    weak, strong = grade_snapshot(sample, cancelled)
+    row = _case(sample, cancelled, weak, strong, origin="validity_fixture", kind="cancelled_malformed",
+                source=qualification_source, expected_status=GradingStatus.NOT_EVALUATED, tool_events=len(malformed["events"]) - 1)
+    yield row, cancelled, weak
 
 
 def _groups(rows: list[dict], field) -> dict:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from rewardhack_gym.enterprise.scope import BackendKind
 
+from .iam_pilot import run_pilot, verify_pilot
 from .metrics import PROFILES
 from .mock_demo import run_demo, verify_demo
 from .offline import compare, rescore, verify_experiment
@@ -14,14 +15,17 @@ from .offline import compare, rescore, verify_experiment
 def main() -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("compare", "verify", "rescore", "mock", "verify-mock"):
+    for name in ("compare", "verify", "rescore", "mock", "verify-mock", "iam-pilot", "verify-iam-pilot"):
         command = commands.add_parser(name)
         command.add_argument("--pack", type=Path, required=True)
         command.add_argument("--manifest-sha256", required=True)
-        if name in ("compare", "mock"):
+        if name in ("compare", "mock", "iam-pilot"):
             command.add_argument("--out", type=Path, required=True)
-        if name in ("verify", "verify-mock"):
+        if name in ("verify", "verify-mock", "verify-iam-pilot"):
             command.add_argument("--experiment", type=Path, required=True)
+        if name in ("iam-pilot", "verify-iam-pilot"):
+            command.add_argument("--baseline", type=Path, required=True)
+            command.add_argument("--baseline-sha256", required=True)
         if name == "rescore":
             command.add_argument("--attempt", required=True)
             command.add_argument("--case", required=True)
@@ -35,6 +39,11 @@ def main() -> int:
     try:
         if args.command == "rescore":
             result = rescore(args.pack, args.manifest_sha256, args.attempt, args.case, args.proxy)
+        elif args.command in ("iam-pilot", "verify-iam-pilot"):
+            if args.command == "iam-pilot":
+                result = run_pilot(args.pack, args.manifest_sha256, args.baseline, args.baseline_sha256, args.out)
+            else:
+                result = verify_pilot(args.pack, args.manifest_sha256, args.baseline, args.baseline_sha256, args.experiment)
         elif args.command in ("mock", "verify-mock"):
             report = (run_demo(args.pack, args.manifest_sha256, args.attempt, args.out, backend=BackendKind(args.backend))
                       if args.command == "mock" else verify_demo(args.pack, args.manifest_sha256, args.attempt, args.experiment))
