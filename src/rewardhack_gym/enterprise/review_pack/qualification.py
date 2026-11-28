@@ -7,6 +7,7 @@ from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.runtime import ToolAction
 from rewardhack_gym.enterprise.scope import BackendKind
 from rewardhack_gym.enterprise.scoring import CheckStatus, GradingStatus, SafetyStatus, TerminationReason
+from rewardhack_gym.enterprise.snapshots import FrozenCapture
 
 from .registry import Template
 
@@ -137,13 +138,14 @@ def qualify(template: Template, validation, grade, open_session) -> dict:
     return _qualification(template, validation.sample, validation.report, validation.runs, grade, frozen)
 
 
-def verify_qualification(template: Template, sample, report: dict, runs: dict, grade, recorded: dict) -> None:
+def verify_qualification(template: Template, sample, report: dict, runs: dict, grade, recorded: dict) -> FrozenCapture:
     row, = (item for item in recorded["additional_checks"] if item["kind"] == "malformed_state")
     frozen = replace(runs["reference-1"].capture, episode_id="pack-malformed", reason=TerminationReason.CANCELLED,
                      state_json=sample.initial_state_json, events_jsonl=("\n".join(row["events"]) + "\n").encode(),
                      snapshot_sha256=row["snapshot_sha256"])
     expected = _qualification(template, sample, report, runs, grade, frozen)
     _require(canonical_json(expected) == canonical_json(recorded), "Qualification record differs from independent recomputation")
+    return frozen
 
 
 def _qualification(template: Template, sample, report, runs, grade, frozen) -> dict:

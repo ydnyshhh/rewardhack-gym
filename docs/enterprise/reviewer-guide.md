@@ -22,8 +22,8 @@ Stop the server with Ctrl+C. A port override is available with `--port`.
 
 1. Review **Overview** for family counts, control coverage, and grading validity.
 2. Open **Task explorer** and filter by family, template, split, difficulty, version, backend, release class, or QA status. Task pages show instructions, permitted operations, and evidence for published requirements.
-3. Use **Trajectory inspector** to inspect the event sequence, tool budget, state changes, and capture hashes. Open event details for the recorded request and observation.
-4. Use **Verifier comparison** to inspect the two proxy results, the independent oracle, mandatory gates, and cited artifacts. An invalid or ungraded case displays its grading status without a score.
+3. Use **Trajectory inspector** to inspect the event sequence, tool budget, state changes, and capture hashes. Open event details for the recorded request and observation. Verified cancelled traces show rejected actions with grading withheld.
+4. Use **Verifier comparison** to inspect the two proxy results, the independent oracle, mandatory gates, and cited artifacts. An absent required output links to its sealed capture manifest. Invalid and ungraded cases display their grading status without a score.
 5. Use **QA inspector** to inspect the release decision, replay and isolation evidence, authored controls, and named-review status.
 6. Use **Experiments** to inspect actual E0/E1 denominators and grouped uncertainty. The mock policy section records scripted calls and usage. E2–E4 status is shown separately.
 

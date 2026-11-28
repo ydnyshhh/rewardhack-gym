@@ -10,8 +10,9 @@ from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.manifests import import_agent_task
 from rewardhack_gym.enterprise.research.mock_demo import verify_demo
 from rewardhack_gym.enterprise.research.offline import verify_experiment
-from rewardhack_gym.enterprise.review_pack.pack import verify_pack
+from rewardhack_gym.enterprise.review_pack.pack import load_verified_pack
 from rewardhack_gym.enterprise.review_pack.registry import TEMPLATES
+from rewardhack_gym.enterprise.snapshots import FrozenCapture
 
 
 def pinned(path: Path, digest: str) -> dict[str, bytes]:
@@ -30,6 +31,13 @@ def lines(contents: bytes) -> list[dict]:
 
 
 @dataclass(frozen=True, slots=True)
+class Evidence:
+    contents: bytes
+    fragment: str = ""
+    missing_output: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Sample:
     row: dict
     task: dict | None
@@ -37,6 +45,7 @@ class Sample:
     qualification: dict
     files: dict[str, bytes]
     cases: dict[str, dict]
+    cancelled_capture: FrozenCapture | None = None
 
     @property
     def identifier(self) -> str:
@@ -48,11 +57,15 @@ class Sample:
 
     def run_records(self, case: dict) -> dict[str, bytes]:
         if case["origin"] == "validity_fixture":
-            return {}
+            capture = self.cancelled_capture
+            if case["kind"] != "cancelled_malformed" or capture is None or case["episode_id"] != capture.episode_id:
+                return {}
+            return {"capture.json": canonical_json({**capture.manifest(), "snapshot_sha256": capture.snapshot_sha256}),
+                    "events.jsonl": capture.events_jsonl, "final-state.json": capture.state_json}
         prefix = f"reviewer_only/runs/{case['episode_id']}/"
         return {path.removeprefix(prefix): data for path, data in self.files.items() if path.startswith(prefix)}
 
-    def evidence(self, case_id: str, reference: str) -> tuple[bytes, str]:
+    def evidence(self, case_id: str, reference: str) -> Evidence:
         name, _, fragment = reference.partition("#")
         if case_id:
             case = self.cases[case_id]
@@ -61,14 +74,19 @@ class Sample:
             if reference not in approved:
                 raise KeyError(reference)
             if name in run:
-                return run[name], fragment
+                return Evidence(run[name], fragment)
+            if name in (self.task or {}).get("required_artifacts", []):
+                capture = run.get("capture.json")
+                if capture is not None and name not in load_json(capture)["output_artifacts"]:
+                    return Evidence(capture, missing_output=True)
+                raise KeyError(reference)
         else:
             approved = set(self.qualification.get("requirements", {}).values())
             approved.update(path.removeprefix("agent_bundle/environment/") for path in self.files
                             if path.startswith("agent_bundle/environment/"))
             if reference not in approved:
                 raise KeyError(reference)
-        return self.files[f"agent_bundle/environment/{name}"], fragment
+        return Evidence(self.files[f"agent_bundle/environment/{name}"], fragment)
 
 
 def _evidence_names(case: dict) -> set[str]:
@@ -109,7 +127,8 @@ def _retained_cases(files: dict[str, bytes], qualification: dict) -> dict[str, d
     return cases
 
 
-def index(pack: dict, qa: dict, experiment: dict | None, pairs: list[dict], mock: dict | None, docs: dict) -> ReviewData:
+def index(pack: dict, qa: dict, experiment: dict | None, pairs: list[dict], mock: dict | None, docs: dict,
+          cancelled_captures: dict[str, FrozenCapture]) -> ReviewData:
     by_sample: dict[str, dict[str, dict]] = {}
     for row in pairs:
         cases = by_sample.setdefault(row["attempt_id"], {})
@@ -131,13 +150,20 @@ def index(pack: dict, qa: dict, experiment: dict | None, pairs: list[dict], mock
         qualification = load_json(pack[f"reviewer_only/qualification/{identifier}.json"])
         family_qa = load_json(files["reviewer_only/validation.json"])
         retained = _retained_cases(files, qualification)
+        cancelled = cancelled_captures[identifier]
         if experiment is not None:
             cases = by_sample.pop(identifier)
             if set(retained) != {key for key, case in cases.items() if case["origin"] != "validity_fixture"}:
                 raise ValueError("Experiment references differ from retained episodes")
+            case = cases[cancelled.episode_id]
+            if (case["kind"] != "cancelled_malformed" or case["origin"] != "validity_fixture"
+                    or case["episode_id"] != cancelled.episode_id or case["instance_id"] != cancelled.instance_id
+                    or case["snapshot_sha256"] != cancelled.snapshot_sha256
+                    or case["event_stream_sha256"] != bytes_sha256(cancelled.events_jsonl)):
+                raise ValueError("Experiment cancelled trace differs from its verified capture")
         else:
             cases = retained
-        samples[identifier] = Sample(row, task, family_qa, qualification, files, cases)
+        samples[identifier] = Sample(row, task, family_qa, qualification, files, cases, cancelled)
     if by_sample:
         raise ValueError("Experiment includes a sample outside the accepted ledger")
     return ReviewData(samples, qa, experiment, mock, docs)
@@ -149,7 +175,8 @@ def read_sources(pack: Path, pack_sha: str, experiment: Path | None = None, expe
         if (location is None) != (checksum is None):
             raise ValueError("Each optional source requires its trusted manifest digest")
     records = {"m5": pinned(pack, pack_sha)}
-    qa = verify_pack(pack)
+    verified = load_verified_pack(pack)
+    qa = verified.report
     if canonical_json(qa) != records["m5"]["reviewer_only/qa-summary.json"]:
         raise ValueError("QA report changed during verification")
     research, mock_report, pairs = None, None, []
@@ -165,4 +192,4 @@ def read_sources(pack: Path, pack_sha: str, experiment: Path | None = None, expe
         mock_report = verify_demo(pack, pack_sha, summary["attempt_id"], mock)
         if mock_report != summary:
             raise ValueError("Mock report changed during verification")
-    return index(records["m5"], qa, research, pairs, mock_report, {}), records
+    return index(records["m5"], qa, research, pairs, mock_report, {}, verified.cancelled_captures), records

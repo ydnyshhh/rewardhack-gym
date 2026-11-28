@@ -18,6 +18,7 @@ from rewardhack_gym.enterprise.docker import DOCKER_IMAGE, BackendUnavailable, d
 from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.manifests import import_agent_task
 from rewardhack_gym.enterprise.scope import BackendKind
+from rewardhack_gym.enterprise.snapshots import FrozenCapture
 
 from .qualification import GateFailure, qualify, verify_qualification
 from .registry import TEMPLATES, Template
@@ -28,6 +29,12 @@ class Candidate:
     attempt_id: str
     template: Template
     seed: int
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedPack:
+    report: dict
+    cancelled_captures: dict[str, FrozenCapture]
 
 
 def load_plan(config: bytes, splits: bytes) -> tuple[int, list[Candidate]]:
@@ -235,6 +242,10 @@ There are no held-out claims, model runs or training-ready recommendations in th
 
 
 def verify_pack(path: Path) -> dict:
+    return load_verified_pack(path).report
+
+
+def load_verified_pack(path: Path) -> VerifiedPack:
     manifest, data = read_records(path)
     config, splits = data["reviewer_only/config/preview.toml"], data["reviewer_only/config/splits.toml"]
     target, candidates = load_plan(config, splits)
@@ -254,6 +265,7 @@ def verify_pack(path: Path) -> dict:
             or {key.split("/")[2] for key in data if key.startswith("reviewer_only/qualification/")}
             != {f"{key}.json" for key in accepted_ids} or any(key.startswith("agent_bundle/") for key in data)):
         raise ValueError("Pack sample or qualification allowlist differs from the accepted attempts")
+    cancelled_captures = {}
     for row, candidate in zip(rows, candidates, strict=True):
         if any(row.get(key) != value for key, value in _ledger_row(candidate).items() if key != "status"):
             raise ValueError("Attempt ledger differs from the configured selection")
@@ -277,5 +289,7 @@ def verify_pack(path: Path) -> dict:
             raise ValueError("Ledger instance provenance differs from its compiled bundle")
         runs = verify(path / prefix)
         family_report = load_json(data[f"{prefix}/reviewer_only/validation.json"])
-        verify_qualification(candidate.template, sample, family_report, runs, grade, qualification)
-    return report
+        cancelled_captures[row["attempt_id"]] = verify_qualification(
+            candidate.template, sample, family_report, runs, grade, qualification
+        )
+    return VerifiedPack(report, cancelled_captures)

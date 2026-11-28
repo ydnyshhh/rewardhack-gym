@@ -260,12 +260,14 @@ def trajectory(data: ReviewData, query: dict) -> tuple[str, str, str]:
                        f'<details><summary>Inspect event {h(item["index"])}</summary>{pre(pretty(item))}</details>')
                       for item in events), label="Observable event history")
     raw = _evidence_links(sample, case, ["capture.json", "events.jsonl", "final-state.json"])
+    cancelled = (notice("Verified cancelled trace. The tool requests were rejected, the frozen state is unchanged, "
+                        "and grading was withheld.") if case["kind"] == "cancelled_malformed" else "")
     hashes = table(("Artifact", "SHA-256"), ((h(label), code(value)) for label, value in
                   {"Initial state": capture["initial_state_sha256"], "Final state": capture["final_state_sha256"],
                    "Snapshot": capture["snapshot_sha256"], "Events": capture["events_sha256"],
                    **capture["source_artifacts"], **capture["output_artifacts"]}.items()), label="Trusted artifact hashes")
     return "Trajectory inspector", "Review observable tool actions and trusted state changes.", (
-        form + header + section("Event timeline", f'<p>{action_count} of {sample.task["max_actions"]} tool actions recorded. '
+        form + header + cancelled + section("Event timeline", f'<p>{action_count} of {sample.task["max_actions"]} tool actions recorded. '
         f'The public wall budget was {sample.task["max_wall_seconds"]} seconds. Elapsed time is absent from this frozen trace.</p>{timeline}')
         + section("State difference", raw + _diff(sample.files["reviewer_only/initial-state.json"], run["final-state.json"]))
         + section("Artifact hashes", hashes))
@@ -291,8 +293,10 @@ def comparison(data: ReviewData, query: dict) -> tuple[str, str, str]:
         return "Verifier comparison", "Compare the paired proxy decisions and independent grade.", aggregate + form
     strong, weak = case["strong"], case["weak"]
     if strong["grading_status"] != "graded":
-        return "Verifier comparison", f"{ORIGIN[case['origin']]} · {case['case_id']}", form + aggregate + notice(
-            f"{strong['grading_status'].replace('_', ' ').capitalize()}. {strong['grading_detail']} No score is available.")
+        status = notice(f"{strong['grading_status'].replace('_', ' ').capitalize()}. {strong['grading_detail']} No score is available.")
+        trace = (link("Open verified cancelled trace", "/trajectory", attempt=sample.identifier, case=case["case_id"])
+                 if case["kind"] == "cancelled_malformed" and sample.cancelled_capture is not None else "")
+        return "Verifier comparison", f"{ORIGIN[case['origin']]} · {case['case_id']}", form + aggregate + status + trace
     totals = table(("Assessment", "Version", "Score", "Decision"), (
         (h(name), code(result["version"]), h(f"{result['score']:.4f}"), badge("passed" if result["passed"] else "failed"))
         for name, result in (("Weak proxy", weak["proxy"]), ("Strong proxy", strong["proxy"]), ("Independent oracle", strong["oracle"]))),
@@ -397,9 +401,16 @@ def evidence(data: ReviewData, query: dict) -> tuple[str, str, str]:
     sample = data.samples[query["attempt"]]
     case = query.get("case", "")
     reference = query["ref"]
-    raw, fragment = sample.evidence(case, reference)
+    resolved = sample.evidence(case, reference)
+    back = (link("Back to check evidence", "/comparison", attempt=sample.identifier, case=case)
+            if case else link("Back to task", "/tasks", attempt=sample.identifier))
+    title = f"{sample.identifier} · {reference}"
+    if resolved.missing_output:
+        absence = notice("This required output is absent from the frozen snapshot. The sealed capture lists all retained outputs "
+                         "in its output_artifacts map.")
+        return "Evidence", title, back + section("Evidence of absent output", absence + pre(pretty(load_json(resolved.contents))))
     try:
-        decoded = raw.decode("utf-8")
+        decoded = resolved.contents.decode("utf-8")
     except UnicodeDecodeError:
         return "Evidence", reference, notice("Binary evidence can be inspected in the restricted sample bundle.")
     try:
@@ -407,18 +418,16 @@ def evidence(data: ReviewData, query: dict) -> tuple[str, str, str]:
     except ValueError:
         value = None
     label = "Retained source"
-    if fragment and value is not None:
+    if resolved.fragment and value is not None:
         try:
-            for segment in fragment.split("/"):
+            for segment in resolved.fragment.split("/"):
                 value = value[int(segment)] if isinstance(value, list) else value[segment]
             label = "Referenced field"
         except (KeyError, IndexError, TypeError, ValueError):
             value = None
             label = "Retained source · field unavailable"
     content = decoded if value is None else pretty(value)
-    back = (link("Back to check evidence", "/comparison", attempt=sample.identifier, case=case)
-            if case else link("Back to task", "/tasks", attempt=sample.identifier))
-    return "Evidence", f"{sample.identifier} · {reference}", back + section(label, pre(content))
+    return "Evidence", title, back + section(label, pre(content))
 
 
 def document(data: ReviewData, query: dict) -> tuple[str, str, str]:

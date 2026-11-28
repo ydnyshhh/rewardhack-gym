@@ -14,8 +14,8 @@
   template to evaluate. Scripted mock usage and timing measure local runner behavior.
 - The browser serves verified artifacts read-only through a local access URL. It is intended for
   a single reviewer workstation. It provides no hosted authentication or external deployment setup.
-- Grading-validity cases retain a verdict and provenance but no verified trajectory. Wall time
-  is available for the mock experiment and unavailable for the historical atomic tool trace.
-  The trajectory view shows that distinction along with the task's published wall budget.
+- Tampered grading-validity cases retain an invalid verdict and provenance. Cancelled malformed
+  cases display the verified tool trace with grading withheld. Wall time is available for the
+  mock experiment. Historical tool traces show the published wall budget.
 - Tested workload isolation applies to the pinned local Docker backend and scoped tools. The
   legacy hosted Prime path and broader deployment security remain outside this preview.

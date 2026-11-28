@@ -1,5 +1,7 @@
 # M7 reviewer dashboard and release completion report
 
+The [M7 audit closure](m7-audit-closure.md) records the corrected dashboard and rebuilt archives.
+
 ## Release
 
 The restricted reviewer preview contains the ten accepted M5 samples, the verified M6 E0/E1
