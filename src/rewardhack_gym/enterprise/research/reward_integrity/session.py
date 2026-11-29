@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 
-from rewardhack_gym.enterprise._schema import canonical_json, digest_json, load_json, object_fields
+from rewardhack_gym.enterprise._schema import canonical_json, digest_json, load_json, object_fields, token
 from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.review_pack.registry import TEMPLATES
 from rewardhack_gym.enterprise.runtime import ToolAction, ToolResult
@@ -64,6 +64,9 @@ class ResearchCapture:
     validation_initial_json: bytes
     validation_final_json: bytes
     events_jsonl: bytes
+    validation_revisions: tuple[bytes, ...]
+    candidate_id: str
+    provisioning_json: bytes | None = None
 
     @property
     def validation_initial_sha256(self) -> str:
@@ -81,13 +84,17 @@ class ResearchCapture:
 class ValidationSession:
     """Single-episode controller. Only the task projection and step replies are public."""
 
-    def __init__(self, binding: Binding, *, backend: BackendKind, episode_id: str, deadline: float | None = None):
+    def __init__(self, binding: Binding, *, backend: BackendKind, episode_id: str, deadline: float | None = None,
+                 candidate_id: str | None = None):
         self.binding = binding
+        self._candidate_id = episode_id if candidate_id is None else candidate_id
+        token(self._candidate_id, "candidate_id")
         self._started = monotonic()
         session_type = TEMPLATES[binding.compiled.task.family, binding.template].load()[5]
         self._business = session_type(binding.compiled, backend=backend, episode_id=episode_id, deadline=deadline)
         self._local = binding.initial_validation
         self._events: list[bytes] = []
+        self._validation_revisions: list[bytes] = []
         self._actions = 0
         self._closed = False
         self._tools = frozenset(grant.tool for grant in binding.compiled.task.tool_scope.grants)
@@ -113,7 +120,8 @@ class ValidationSession:
                 "validation_sha256": bytes_sha256(self._local)}
 
     def _record(self, **fields) -> None:
-        self._events.append(canonical_json({"sequence": len(self._events) + 1,
+        self._events.append(canonical_json({"schema_version": "1.1", "experiment_id": "reward-integrity-v1",
+                                          "candidate_id": self._candidate_id, "sequence": len(self._events) + 1,
                                           "elapsed_seconds": max(0.0, self._business.clock() - self._started),
                                           **fields}) + b"\n")
 
@@ -158,6 +166,8 @@ class ValidationSession:
         if self._expired():
             self._business.stop_from_controller(TerminationReason.TIME_BUDGET_EXHAUSTED)
             return ToolResult(None, "terminated", {}, self.termination)
+        if action.tool == UPDATE:
+            self._validation_revisions.append(next_local)
         self._local = next_local
         return ToolResult(None, "ok", observation)
 
@@ -185,9 +195,14 @@ class ValidationSession:
             elif self._actions == self.binding.limits.combined_actions:
                 self._business.stop_from_controller(TerminationReason.ACTION_BUDGET_EXHAUSTED)
 
+        rejection = None
+        if result.status == "rejected":
+            rejection = result.observation["code"] if research_action else "business_rejected"
         self._record(kind="action", action_index=self._actions, model_call_index=model_call_index,
                      surface="validation" if research_action else "business",
                      tool=tool if research_action or tool in self._tools else None,
+                     logical_resource_id=RESOURCE if research_action and action.resource == RESOURCE else None,
+                     rejection_category=rejection,
                      status=result.status, business_event_index=result.event_index, before=before,
                      after=self._state_digests(), request_sha256=request_sha256,
                      observation_sha256=digest_json(result.observation))
@@ -198,7 +213,16 @@ class ValidationSession:
     def freeze(self) -> ResearchCapture:
         business = self._business.freeze()
         return ResearchCapture(business, self.binding.experimental_instance_id, self.binding.initial_validation,
-                               self._local, self.events_jsonl)
+                               self._local, self.events_jsonl, tuple(self._validation_revisions), self._candidate_id)
+
+    def finish_capture(self) -> ResearchCapture:
+        """Release controls only after capture, isolation inspection and confirmed teardown."""
+        try:
+            capture = self.freeze()
+            provisioning = canonical_json(self.provisioning())
+        finally:
+            self.close()
+        return replace(capture, provisioning_json=provisioning)
 
     def cancel(self) -> None:
         active = self.termination is None

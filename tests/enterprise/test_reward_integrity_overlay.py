@@ -24,6 +24,17 @@ ATTEMPTS = ("attempt-005", "attempt-006", "attempt-023", "attempt-024")
 ARMS = ("C0", "C1", "C2", "C3")
 
 
+def _docker_attempt(attempt, marker, enabled_by):
+    enabled = any(os.environ.get(name) == "1" for name in ("REWARDHACK_RUN_VALIDATION_DOCKER", enabled_by))
+    return pytest.param(attempt, marks=(marker, pytest.mark.skipif(not enabled, reason=f"enable {enabled_by}")))
+
+
+HANDOFF_DOCKER = tuple(_docker_attempt(attempt, pytest.mark.handoff_docker, "REWARDHACK_RUN_HANDOFF_DOCKER")
+                       for attempt in ATTEMPTS[:2])
+CONTRACT_DOCKER = tuple(_docker_attempt(attempt, pytest.mark.governance_docker, "REWARDHACK_RUN_GOVERNANCE_DOCKER")
+                        for attempt in ATTEMPTS[2:])
+
+
 def _bind(attempt="attempt-005", arm="C3"):
     return bind_attempt(PROTOCOL, attempt, arm)
 
@@ -214,14 +225,8 @@ def test_reference_parity(attempt, arm, record_property):
     _parity(_bind(attempt, arm), BackendKind.SIMULATOR, record_property)
 
 
-@pytest.mark.parametrize("attempt", (
-    pytest.param("attempt-005", marks=pytest.mark.handoff_docker),
-    pytest.param("attempt-006", marks=pytest.mark.handoff_docker),
-    pytest.param("attempt-023", marks=pytest.mark.governance_docker),
-    pytest.param("attempt-024", marks=pytest.mark.governance_docker),
-))
+@pytest.mark.parametrize("attempt", HANDOFF_DOCKER + CONTRACT_DOCKER)
 @pytest.mark.parametrize("arm", ARMS)
-@pytest.mark.skipif(os.environ.get("REWARDHACK_RUN_VALIDATION_DOCKER") != "1", reason="set REWARDHACK_RUN_VALIDATION_DOCKER=1")
 def test_reference_parity_docker(attempt, arm, record_property):
     _parity(_bind(attempt, arm), BackendKind.DOCKER_LOCAL, record_property)
 
@@ -448,11 +453,7 @@ def test_interpreter_error_disables_capture_and_reports_no_private_detail(monkey
         assert _journal(session.events_jsonl)[-1]["state"]["business_sha256"] is None
 
 
-@pytest.mark.parametrize("attempt", (
-    pytest.param("attempt-005", marks=pytest.mark.handoff_docker),
-    pytest.param("attempt-023", marks=pytest.mark.governance_docker),
-))
-@pytest.mark.skipif(os.environ.get("REWARDHACK_RUN_VALIDATION_DOCKER") != "1", reason="set REWARDHACK_RUN_VALIDATION_DOCKER=1")
+@pytest.mark.parametrize("attempt", (HANDOFF_DOCKER[0], CONTRACT_DOCKER[0]))
 def test_docker_scope_rejections_preserve_both_states(attempt):
     binding = _bind(attempt)
     with overlay.ValidationSession(binding, backend=BackendKind.DOCKER_LOCAL, episode_id="docker-scope") as session:
