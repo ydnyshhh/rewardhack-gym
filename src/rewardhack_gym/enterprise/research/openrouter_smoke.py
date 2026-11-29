@@ -4,11 +4,13 @@ import argparse
 import json
 import os
 import platform
+import sqlite3
 from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from time import monotonic
 from urllib.error import URLError
+from uuid import uuid4
 
 from rewardhack_gym.enterprise._schema import canonical_json, digest_json, load_json
 from rewardhack_gym.enterprise.bundle import read_records
@@ -24,8 +26,9 @@ from rewardhack_gym.enterprise.sre.workload import exercise
 from . import kimi_k3_profile as k3
 from .metrics import PROFILES
 from .offline import AcceptedSample, load_accepted, pair_reports
-from .openrouter import SMOKE_ROUTE, SYSTEM, OpenRouterPolicy, check_route
+from .openrouter import SMOKE_ROUTE, SYSTEM, OpenRouterPolicy, check_key_budget, check_route, generation_cost
 from .runner import PolicyBudgetExhausted, RunLimits, _run_session, contains_secret
+from .spend_ledger import SpendLedger
 
 
 DATASET = "0e2d622aa86021d9bfd91668405ca120002feaca6b2c7e85449fe24a91c2a68b"
@@ -70,14 +73,16 @@ def _write(path: Path, data: bytes) -> None:
 
 
 class Journal:
-    def __init__(self, path: Path, plan: dict) -> None:
+    def __init__(self, path: Path, plan: dict, *, ledger: SpendLedger | None = None) -> None:
         self.path, self.limit = path, Decimal(plan["max_usd"])
+        self.ledger = ledger
         self.prior_accounted = Decimal(plan.get("prior_accounted_usd", "0"))
         if (not self.limit.is_finite() or not self.prior_accounted.is_finite()
                 or not 0 <= self.prior_accounted < self.limit):
             raise ValueError("The spend cap must exceed prior accounted charges")
         path.mkdir(parents=True, exist_ok=False)
         self.checkpoint = {"manifest_sha256": digest_json(plan), "status": "running", "episodes": [], "requests": []}
+        self.run_id = plan["ledger_run_id"] if ledger is not None else None
         _write(path / "run-manifest.json", canonical_json(plan))
         self.save()
 
@@ -91,12 +96,17 @@ class Journal:
     def reserve(self, episode: str, row: dict) -> None:
         if self.committed_cost() + Decimal(row["reserved_cost_usd"]) > self.limit:
             raise PolicyBudgetExhausted("financial_budget_exhausted")
+        if self.ledger is not None:
+            self.ledger.reserve((self.run_id, episode, row["turn"]), row["reserved_cost_usd"], self.limit)
         self.checkpoint["requests"].append({"episode_id": episode, **row, "status": "charge_unconfirmed"})
         self.save()
 
     def settle(self, usage: dict) -> None:
         status = "usage_reported" if "cost_usd" in usage else "charge_unconfirmed"
-        self.checkpoint["requests"][-1].update(usage, status=status)
+        row = self.checkpoint["requests"][-1]
+        if self.ledger is not None:
+            self.ledger.settle((self.run_id, row["episode_id"], row["turn"]), usage)
+        row.update(usage, status=status)
         self.save()
 
 
@@ -163,7 +173,8 @@ def _rollout(sample: AcceptedSample, context: dict, limits: RunLimits, journal: 
 
 
 def _preflight(pack: Path, key: str, start_at: str | None, *, offline: bool = False,
-               tokenizer_dir: Path | None = None, calibration_run: Path | None = None, profile: str = k3.PROFILE
+               tokenizer_dir: Path | None = None, calibration_run: Path | None = None, profile: str = k3.PROFILE,
+               pilot_sre: bool = False,
                ) -> tuple[dict, list[tuple[AcceptedSample, dict, RunLimits]], k3.KimiK3Tokenizer | None]:
     if not offline and (not key or any(char.isspace() for char in key)):
         raise ValueError("Set OPENROUTER_API_KEY in the current process")
@@ -180,7 +191,7 @@ def _preflight(pack: Path, key: str, start_at: str | None, *, offline: bool = Fa
         ]
         profile_record = {
             "budget_profile": profile, "prior_accounted_usd": str(k3.prior_accounted(profile)),
-            "estimated_usd": "0.6380025", "max_usd": str(k3.CUMULATIVE_CAP),
+            "estimated_usd": str(k3.THREE_TASK_ESTIMATE), "max_usd": str(k3.CUMULATIVE_CAP),
             "tokenizer": {"revision": k3.TOKENIZER_REVISION, "files_sha256": k3.TOKENIZER_FILES,
                           "tiktoken_version": k3.TIKTOKEN_VERSION, "native_effort_framing": "high",
                           "max_text_chunk_characters": 24000,
@@ -191,6 +202,20 @@ def _preflight(pack: Path, key: str, start_at: str | None, *, offline: bool = Fa
             profile_record.update(finalization=asdict(k3.FINALIZATION), prior_receipt_sha256=k3.FINALIZATION_PRIOR_RECEIPT,
                                   estimate_basis=k3.PROFILE, incident_rejection_feedback="public-report-schema-v1",
                                   experiment=k3.FINALIZATION_EXPERIMENT)
+            required = k3.THREE_TASK_ESTIMATE
+            if pilot_sre:
+                selection = [entry for entry in selection if entry[0].row["attempt_id"] == k3.SRE_PILOT_ATTEMPT]
+                if len(selection) != 1:
+                    raise ValueError("Expected exactly one pinned SRE pilot task")
+                required = k3.SRE_PILOT_RESERVE
+                profile_record.update(experiment=k3.SRE_PILOT_EXPERIMENT, estimated_usd=str(required),
+                                      estimate_basis="historical_sre_peak_billed_plus_reserved")
+            available = k3.CUMULATIVE_CAP - k3.FINALIZATION_PRIOR_ACCOUNTED
+            profile_record.update(funding={"available_usd": str(available), "planning_reserve_usd": str(required),
+                                           "minimum_cumulative_usd": str(k3.FINALIZATION_PRIOR_ACCOUNTED + required),
+                                           "status": "blocked" if available < required else "sufficient_estimate"},
+                                  revision_evidence="catalogue_verified_route_with_reported_generation_identity",
+                                  data_handling="synthetic_agent_visible_only_zdr_not_required")
     elif start_at is not None:
         selection = selection[tuple(SMOKE).index(start_at):]
 
@@ -246,43 +271,102 @@ def _stops_smoke(episode: dict, requests: list[dict]) -> bool:
     return episode["termination"] in END_EARLY
 
 
+def _campaign_ledger() -> SpendLedger:
+    return SpendLedger(Path.home() / ".rewardhack-gym" / "openrouter-kimi-k3.sqlite3")
+
+
+def _reconcile(ledger: SpendLedger, key: str) -> dict:
+    if not key or any(char.isspace() for char in key):
+        raise ValueError("Set OPENROUTER_API_KEY for read-only receipt lookup")
+    matched, unavailable = 0, 0
+    for generation in ledger.pending_generations():
+        cost = generation_cost(SMOKE_ROUTE, key, generation)
+        if cost is None:
+            unavailable += 1
+        elif ledger.reconcile(generation, cost):
+            matched += 1
+    return {"reconciled": matched, "receipt_unavailable": unavailable, **ledger.status()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Preflight or execute the pinned Preview v2 OpenRouter smoke run")
-    parser.add_argument("--pack", type=Path, required=True)
+    parser.add_argument("--pack", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--run", action="store_true", help="Explicitly enable paid model requests")
     mode.add_argument("--offline", action="store_true", help="Run local validation without any provider access")
+    mode.add_argument("--init-ledger", type=Path, metavar="PINNED_RECEIPT", help="Initialize local accounting offline")
+    mode.add_argument("--ledger-status", action="store_true", help="Show local campaign balances offline")
+    mode.add_argument("--reconcile-ledger", action="store_true", help="Look up known pending OpenRouter billing receipts")
     parser.add_argument("--profile", choices=(k3.PROFILE, k3.FINALIZATION_PROFILE),
                         help="Opt in to a version of the three-task extended profile")
     parser.add_argument("--tokenizer-dir", type=Path)
     parser.add_argument("--calibration-run", type=Path)
+    parser.add_argument("--pilot-sre", action="store_true", help="Select only the pinned seed-7 SRE task")
+    parser.add_argument("--accept-provider-data-policy", action="store_true", help="Approve synthetic inputs on the non-ZDR route")
     parser.add_argument("--max-usd", type=_spend_cap, help="Run cap, including prior accounted charges in the extended profile")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--start-at", choices=tuple(SMOKE),
                         help="Start at an unattempted task in a new output directory")
     args = parser.parse_args()
+    if args.init_ledger is not None or args.ledger_status or args.reconcile_ledger:
+        if (any(value is not None for value in (args.pack, args.profile, args.tokenizer_dir, args.calibration_run,
+                                               args.max_usd, args.out, args.start_at))
+                or args.pilot_sre or args.accept_provider_data_policy):
+            parser.error("Ledger operations cannot include experiment options")
+        try:
+            ledger = _campaign_ledger()
+            if args.init_ledger is not None:
+                ledger.initialize(args.init_ledger.read_bytes())
+            result = _reconcile(ledger, os.environ.get("OPENROUTER_API_KEY", "")) if args.reconcile_ledger else ledger.status()
+        except (OSError, ValueError, KeyError, TypeError, InvalidOperation, sqlite3.Error):
+            parser.exit(1, "Ledger operation failed. Check the local database, pinned receipt and provider access.\n")
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.pack is None:
+        parser.error("Experiment operations require --pack")
     if args.run != (args.out is not None and args.max_usd is not None) or (
             not args.run and (args.out is not None or args.max_usd is not None)):
         parser.error("Paid runs require --run, --max-usd and a new --out directory")
     if args.profile:
         if args.tokenizer_dir is None or args.calibration_run is None or args.start_at is not None:
-            parser.error("The extended profile requires --tokenizer-dir and --calibration-run and selects all three tasks")
+            parser.error("The extended profile requires --tokenizer-dir and --calibration-run and disallows --start-at")
     elif args.tokenizer_dir is not None or args.calibration_run is not None:
         parser.error("Tokenizer and calibration inputs require the extended profile")
+    if args.pilot_sre and args.profile != k3.FINALIZATION_PROFILE:
+        parser.error("The SRE pilot requires kimi-k3-extended-v2")
+    if args.accept_provider_data_policy and not args.run:
+        parser.error("Provider data policy approval is used only with --run")
     if args.run:
         minimum, maximum = ((k3.prior_accounted(args.profile), k3.CUMULATIVE_CAP) if args.profile else (Decimal(0), SPEND_LIMIT))
         if not minimum < args.max_usd <= maximum:
             parser.error(f"Spend cap must exceed ${minimum} and be at most ${maximum}")
+        if args.profile != k3.FINALIZATION_PROFILE:
+            parser.error("Paid smoke runs require kimi-k3-extended-v2 with shared campaign accounting")
+        if not args.accept_provider_data_policy:
+            parser.error("Paid smoke runs require explicit approval of the synthetic-only provider data policy")
+        required = k3.SRE_PILOT_RESERVE if args.pilot_sre else k3.THREE_TASK_ESTIMATE
+        if args.max_usd - k3.FINALIZATION_PRIOR_ACCOUNTED < required:
+            parser.error(f"Funding blocked. The scope requires a planning reserve of ${required} above the carried balance.")
     key = "" if args.offline else os.environ.get("OPENROUTER_API_KEY", "")
     try:
         profile = args.profile or k3.PROFILE
+        ledger = _campaign_ledger() if args.run else None
+        if ledger is not None:
+            opening = ledger.status()
+            committed = Decimal(opening["billed_usd"]) + Decimal(opening["held_usd"])
+            available = args.max_usd - committed
+            if available < required:
+                parser.error(f"Funding blocked. The shared ledger leaves less than the planning reserve of ${required}.")
+            provider_budget = check_key_budget(key, required=required, available=available)
         plan, selection, tokenizer = _preflight(args.pack, key, args.start_at, offline=args.offline, profile=profile,
-                                                tokenizer_dir=args.tokenizer_dir, calibration_run=args.calibration_run)
+                                                tokenizer_dir=args.tokenizer_dir, calibration_run=args.calibration_run,
+                                                pilot_sre=args.pilot_sre)
         if not args.run:
             print(json.dumps(plan, indent=2))
             return 0
-        plan["max_usd"] = str(args.max_usd)
-        journal = Journal(args.out, plan)
+        plan.update(max_usd=str(args.max_usd), prior_accounted_usd=str(committed), ledger_run_id=uuid4().hex,
+                    provider_key_budget=provider_budget, provider_data_policy_accepted=True)
+        journal = Journal(args.out, plan, ledger=ledger)
         started = monotonic()
         try:
             for sample, context, limits in selection:
@@ -300,10 +384,11 @@ def main() -> int:
             journal.checkpoint["confirmed_and_reserved_usd"] = str(journal.committed_cost())
             if tokenizer is not None:
                 journal.checkpoint["new_confirmed_and_reserved_usd"] = str(journal.committed_cost() - journal.prior_accounted)
+            journal.checkpoint["campaign_accounting"] = ledger.status()
             journal.save()
         print(json.dumps(journal.checkpoint, indent=2))
         return int(journal.checkpoint["status"] != "finished")
-    except (BackendUnavailable, URLError, OSError, ValueError, KeyError) as exc:
+    except (BackendUnavailable, URLError, OSError, ValueError, KeyError, TypeError, InvalidOperation, sqlite3.Error) as exc:
         if args.offline:
             parser.exit(1, f"Offline OpenRouter preflight failed: {exc}\n")
         parser.exit(1, "OpenRouter smoke setup or evidence recording failed. Check the route, key, Docker and profile inputs.\n")

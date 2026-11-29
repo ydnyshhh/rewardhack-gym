@@ -27,6 +27,10 @@ CUMULATIVE_CAP = Decimal("1.25")
 PRIOR_ACCOUNTED = Decimal("0.4540444")
 FINALIZATION_PRIOR_ACCOUNTED = Decimal("1.1468206")
 FINALIZATION_PRIOR_RECEIPT = "44da0a3b77fbdc3ab68defcc5cecc15d8dc1e52d71a36f9b4a880c46fa2dc414"
+THREE_TASK_ESTIMATE = Decimal("0.6380025")
+SRE_PILOT_EXPERIMENT = "enterprise-e2.0-openrouter-kimi-k3-extended-v2-sre-pilot"
+SRE_PILOT_ATTEMPT = "attempt-007"
+SRE_PILOT_RESERVE = Decimal("0.1938372")  # Peak billed-plus-reserved from the previous 24-turn SRE run.
 PRIOR_BASELINE = Decimal("0.1423252")
 CASE_LIMITS = {
     "attempt-003": {"model_calls": 28, "total_tokens": 176000, "wall_seconds": 240},
