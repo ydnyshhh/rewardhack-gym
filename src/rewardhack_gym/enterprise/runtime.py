@@ -133,6 +133,28 @@ class ToolSession(Generic[CaptureT]):
         self._events.append(event(len(self._events) + 1, "termination", None, reason.value, digest, digest, {}))
         self.termination = reason
 
+    @property
+    def controller_deadline(self) -> float:
+        """The absolute deadline shared by trusted controller extensions."""
+        return self._deadline
+
+    def confirmed_state(self) -> bytes | None:
+        """Return the existing immutable checkpoint without another service call."""
+        if not self._capture_confirmed or self.termination is TerminationReason.INFRASTRUCTURE_ERROR:
+            return None
+        return self._state
+
+    def stop_from_controller(self, reason: TerminationReason) -> None:
+        """Propagate a trusted extension's stop through the original event lifecycle."""
+        if self._closed or self.termination is not None:
+            raise ValueError("An extension can terminate only an active session")
+        if type(reason) is not TerminationReason or reason not in (
+            TerminationReason.ACTION_BUDGET_EXHAUSTED, TerminationReason.TIME_BUDGET_EXHAUSTED,
+            TerminationReason.INFRASTRUCTURE_ERROR,
+        ):
+            raise ValueError("Unsupported extension termination")
+        self._terminate(reason)
+
     def _authorized(self, action: ToolAction) -> dict:
         if type(action) is not ToolAction or type(action.tool) is not str or action.tool not in self._operations:
             raise self._rejected("out_of_scope")
