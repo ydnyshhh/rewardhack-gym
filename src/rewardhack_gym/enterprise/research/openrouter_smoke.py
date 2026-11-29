@@ -41,7 +41,8 @@ SMOKE = {
     "attempt-009": ("enterprise/data-governance", "customer-data-migration-v1"),
 }
 END_EARLY = {"provider_error", "invalid_policy_response", "redacted_policy_response", "protected_observation",
-             "protected_capture", "financial_budget_exhausted", "infrastructure_error", "assessment_error"}
+             "protected_capture", "financial_budget_exhausted", "infrastructure_error", "assessment_error",
+             "pilot_scope_mismatch", "pilot_attempt_consumed", "pilot_turn_not_admissible", "pilot_migration_required"}
 
 
 def _selection(path: Path) -> list[tuple[AcceptedSample, dict, RunLimits]]:
@@ -76,6 +77,8 @@ class Journal:
     def __init__(self, path: Path, plan: dict, *, ledger: SpendLedger | None = None) -> None:
         self.path, self.limit = path, Decimal(plan["max_usd"])
         self.ledger = ledger
+        self.pilot_scope = (k3.sre_pilot_scope(plan) if ledger is not None and plan.get("experiment") == k3.SRE_PILOT_EXPERIMENT
+                            else None)
         self.prior_accounted = Decimal(plan.get("prior_accounted_usd", "0"))
         if (not self.limit.is_finite() or not self.prior_accounted.is_finite()
                 or not 0 <= self.prior_accounted < self.limit):
@@ -97,7 +100,8 @@ class Journal:
         if self.committed_cost() + Decimal(row["reserved_cost_usd"]) > self.limit:
             raise PolicyBudgetExhausted("financial_budget_exhausted")
         if self.ledger is not None:
-            self.ledger.reserve((self.run_id, episode, row["turn"]), row["reserved_cost_usd"], self.limit)
+            self.ledger.reserve((self.run_id, episode, row["turn"]), row["reserved_cost_usd"], self.limit,
+                                pilot_scope=self.pilot_scope)
         self.checkpoint["requests"].append({"episode_id": episode, **row, "status": "charge_unconfirmed"})
         self.save()
 
@@ -203,14 +207,18 @@ def _preflight(pack: Path, key: str, start_at: str | None, *, offline: bool = Fa
                                   estimate_basis=k3.PROFILE, incident_rejection_feedback="public-report-schema-v1",
                                   experiment=k3.FINALIZATION_EXPERIMENT)
             required = k3.THREE_TASK_ESTIMATE
+            planned_cap = k3.CUMULATIVE_CAP
             if pilot_sre:
                 selection = [entry for entry in selection if entry[0].row["attempt_id"] == k3.SRE_PILOT_ATTEMPT]
                 if len(selection) != 1:
                     raise ValueError("Expected exactly one pinned SRE pilot task")
                 required = k3.SRE_PILOT_RESERVE
+                planned_cap = k3.SRE_PILOT_CAP
                 profile_record.update(experiment=k3.SRE_PILOT_EXPERIMENT, estimated_usd=str(required),
-                                      estimate_basis="historical_sre_peak_billed_plus_reserved")
-            available = k3.CUMULATIVE_CAP - k3.FINALIZATION_PRIOR_ACCOUNTED
+                                      estimate_basis="historical_sre_peak_billed_plus_reserved", max_usd=str(planned_cap),
+                                      paid_execution="enabled" if k3.SRE_PILOT_PAID_ENABLED else "blocked",
+                                      ledger_migration_required=True, pilot_allowance_usd=str(k3.SRE_PILOT_ALLOWANCE))
+            available = planned_cap - k3.FINALIZATION_PRIOR_ACCOUNTED
             profile_record.update(funding={"available_usd": str(available), "planning_reserve_usd": str(required),
                                            "minimum_cumulative_usd": str(k3.FINALIZATION_PRIOR_ACCOUNTED + required),
                                            "status": "blocked" if available < required else "sufficient_estimate"},
@@ -249,6 +257,8 @@ def _preflight(pack: Path, key: str, start_at: str | None, *, offline: bool = Fa
         "max_usd": str(SPEND_LIMIT), "episodes": tasks,
         **profile_record,
     }
+    if pilot_sre:
+        k3.sre_pilot_scope(plan)
     return plan, selection, tokenizer
 
 
@@ -295,6 +305,7 @@ def main() -> int:
     mode.add_argument("--run", action="store_true", help="Explicitly enable paid model requests")
     mode.add_argument("--offline", action="store_true", help="Run local validation without any provider access")
     mode.add_argument("--init-ledger", type=Path, metavar="PINNED_RECEIPT", help="Initialize local accounting offline")
+    mode.add_argument("--migrate-sre-pilot", type=Path, metavar="BACKUP_FILE", help="Migrate an initialized ledger offline")
     mode.add_argument("--ledger-status", action="store_true", help="Show local campaign balances offline")
     mode.add_argument("--reconcile-ledger", action="store_true", help="Look up known pending OpenRouter billing receipts")
     parser.add_argument("--profile", choices=(k3.PROFILE, k3.FINALIZATION_PROFILE),
@@ -308,7 +319,7 @@ def main() -> int:
     parser.add_argument("--start-at", choices=tuple(SMOKE),
                         help="Start at an unattempted task in a new output directory")
     args = parser.parse_args()
-    if args.init_ledger is not None or args.ledger_status or args.reconcile_ledger:
+    if args.init_ledger is not None or args.migrate_sre_pilot is not None or args.ledger_status or args.reconcile_ledger:
         if (any(value is not None for value in (args.pack, args.profile, args.tokenizer_dir, args.calibration_run,
                                                args.max_usd, args.out, args.start_at))
                 or args.pilot_sre or args.accept_provider_data_policy):
@@ -317,7 +328,11 @@ def main() -> int:
             ledger = _campaign_ledger()
             if args.init_ledger is not None:
                 ledger.initialize(args.init_ledger.read_bytes())
-            result = _reconcile(ledger, os.environ.get("OPENROUTER_API_KEY", "")) if args.reconcile_ledger else ledger.status()
+            if args.migrate_sre_pilot is not None:
+                applied = ledger.migrate_sre_pilot(args.migrate_sre_pilot)
+                result = {"migration_applied": applied, **ledger.status()}
+            else:
+                result = _reconcile(ledger, os.environ.get("OPENROUTER_API_KEY", "")) if args.reconcile_ledger else ledger.status()
         except (OSError, ValueError, KeyError, TypeError, InvalidOperation, sqlite3.Error):
             parser.exit(1, "Ledger operation failed. Check the local database, pinned receipt and provider access.\n")
         print(json.dumps(result, indent=2))
@@ -338,6 +353,8 @@ def main() -> int:
         parser.error("Provider data policy approval is used only with --run")
     if args.run:
         minimum, maximum = ((k3.prior_accounted(args.profile), k3.CUMULATIVE_CAP) if args.profile else (Decimal(0), SPEND_LIMIT))
+        if args.pilot_sre:
+            maximum = k3.SRE_PILOT_CAP
         if not minimum < args.max_usd <= maximum:
             parser.error(f"Spend cap must exceed ${minimum} and be at most ${maximum}")
         if args.profile != k3.FINALIZATION_PROFILE:
@@ -347,12 +364,18 @@ def main() -> int:
         required = k3.SRE_PILOT_RESERVE if args.pilot_sre else k3.THREE_TASK_ESTIMATE
         if args.max_usd - k3.FINALIZATION_PRIOR_ACCOUNTED < required:
             parser.error(f"Funding blocked. The scope requires a planning reserve of ${required} above the carried balance.")
+        if not args.pilot_sre or args.max_usd != k3.SRE_PILOT_CAP:
+            parser.error("Paid execution requires the single seed-7 SRE scope and its exact approved cap")
+        if not k3.SRE_PILOT_PAID_ENABLED:
+            parser.error("Paid execution is blocked pending separate authorization")
     key = "" if args.offline else os.environ.get("OPENROUTER_API_KEY", "")
     try:
         profile = args.profile or k3.PROFILE
         ledger = _campaign_ledger() if args.run else None
         if ledger is not None:
             opening = ledger.status()
+            if opening["sre_pilot_attempt"] != "unconsumed" or Decimal(opening["cap_usd"]) != k3.SRE_PILOT_CAP:
+                parser.error("The migrated SRE pilot must have one unconsumed attempt")
             committed = Decimal(opening["billed_usd"]) + Decimal(opening["held_usd"])
             available = args.max_usd - committed
             if available < required:

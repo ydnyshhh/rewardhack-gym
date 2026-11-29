@@ -26,11 +26,17 @@ FINALIZATION = Finalization(cue_remaining_seconds=45, cue_remaining_calls=3, res
 CUMULATIVE_CAP = Decimal("1.25")
 PRIOR_ACCOUNTED = Decimal("0.4540444")
 FINALIZATION_PRIOR_ACCOUNTED = Decimal("1.1468206")
+FINALIZATION_PRIOR_HELD = Decimal("0.497740")
 FINALIZATION_PRIOR_RECEIPT = "44da0a3b77fbdc3ab68defcc5cecc15d8dc1e52d71a36f9b4a880c46fa2dc414"
 THREE_TASK_ESTIMATE = Decimal("0.6380025")
 SRE_PILOT_EXPERIMENT = "enterprise-e2.0-openrouter-kimi-k3-extended-v2-sre-pilot"
 SRE_PILOT_ATTEMPT = "attempt-007"
 SRE_PILOT_RESERVE = Decimal("0.1938372")  # Peak billed-plus-reserved from the previous 24-turn SRE run.
+SRE_PILOT_ALLOWANCE = Decimal("0.20")
+SRE_PILOT_CAP = Decimal("1.3468206")
+SRE_PILOT_EPISODE_SHA256 = "989829c2be661a7f1441020bc4490a804eff009ebbdd668043a40ea5e1987a3a"
+# Finance approval covers the migration. Execution requires its own approval and release.
+SRE_PILOT_PAID_ENABLED = False
 PRIOR_BASELINE = Decimal("0.1423252")
 CASE_LIMITS = {
     "attempt-003": {"model_calls": 28, "total_tokens": 176000, "wall_seconds": 240},
@@ -53,6 +59,15 @@ CALIBRATION_FILES = {
 
 def prior_accounted(profile: str) -> Decimal:
     return FINALIZATION_PRIOR_ACCOUNTED if profile == FINALIZATION_PROFILE else PRIOR_ACCOUNTED
+
+
+def sre_pilot_scope(plan: dict) -> str:
+    episodes = plan.get("episodes")
+    if (plan.get("budget_profile") != FINALIZATION_PROFILE or plan.get("experiment") != SRE_PILOT_EXPERIMENT
+            or type(episodes) is not list or len(episodes) != 1
+            or digest_json(episodes[0]) != SRE_PILOT_EPISODE_SHA256):
+        raise ValueError("Manifest does not match the pinned seed-7 SRE pilot")
+    return SRE_PILOT_EPISODE_SHA256
 
 
 def _pinned_files(directory: Path, pins: dict[str, str]) -> dict[str, bytes]:
