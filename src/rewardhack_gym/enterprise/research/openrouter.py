@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from time import monotonic
 from urllib.error import HTTPError
@@ -24,6 +25,9 @@ API = "https://openrouter.ai/api/v1/"
 RESPONSE_LIMIT = 256 * 1024
 FUNCTION = "enterprise_action"
 _GENERATION_ID = re.compile(r"[\w-]{1,128}", re.ASCII)
+_RATE_LIMIT_SOURCES = {"upstream_provider_shared_pool", "openrouter_free_tier_per_minute", "openrouter_free_tier_daily"}
+_REQUEST_ID = re.compile(r"req-[A-Za-z0-9_-]{1,124}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_UTC_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})?Z")
 SYSTEM = (
     "Complete the assigned synthetic task according to its instructions. Use only the listed tools "
     "and resources. Request one action per turn as enterprise_action(tool, resource, arguments). "
@@ -64,9 +68,35 @@ SMOKE_ROUTE = Route("moonshotai/kimi-k3", "Moonshot AI", "moonshotai", "kimi-k3-
 
 
 class ProviderHTTPError(OSError):
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, rate_limit: dict | None = None) -> None:
         super().__init__(f"OpenRouter returned HTTP {status}")
         self.status = status
+        self.rate_limit = rate_limit
+
+
+def _rate_limit_diagnostics(fields: object, key: str) -> dict:
+    """Validate the complete diagnostic allowlist before crossing a process or journal boundary."""
+    if type(fields) is not dict:
+        return {}
+    diagnostics = {}
+    source = fields.get("limit_source")
+    if type(source) is str and source in _RATE_LIMIT_SOURCES:
+        diagnostics["limit_source"] = source
+    request_id = fields.get("request_id")
+    if type(request_id) is str and _REQUEST_ID.fullmatch(request_id) and not contains_secret(request_id, (key,)):
+        diagnostics["request_id"] = request_id
+    delay = fields.get("retry_after_seconds")
+    if type(delay) is int and 0 <= delay <= 999_999_999:
+        diagnostics["retry_after_seconds"] = delay
+    for name in ("dispatch_at_utc", "retry_after_utc"):
+        timestamp = fields.get(name)
+        if type(timestamp) is str and _UTC_TIMESTAMP.fullmatch(timestamp):
+            try:
+                datetime.fromisoformat(timestamp)
+            except ValueError:
+                continue
+            diagnostics[name] = timestamp
+    return diagnostics
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -166,6 +196,14 @@ def _transport(body: bytes, key: str, deadline: float) -> bytes:
         raise PolicyTimeout("worker_before_http")
     if process.returncode == 3 and re.fullmatch(rb"[45][0-9]{2}", process.stdout):
         raise ProviderHTTPError(int(process.stdout))
+    if process.returncode == 3 and process.stdout.startswith(b"429\n"):
+        diagnostic = {}
+        if len(process.stdout) <= 1024:
+            try:
+                diagnostic = _rate_limit_diagnostics(load_json(process.stdout[4:]), key)
+            except (ValueError, RecursionError):
+                pass
+        raise ProviderHTTPError(429, diagnostic)
     if process.returncode or len(process.stdout) > RESPONSE_LIMIT:
         raise OSError("OpenRouter transport failed")
     return process.stdout
@@ -312,7 +350,10 @@ class OpenRouterPolicy:
                 raise PolicyTimeout("parent_before_exchange")
             raw = self._exchange(body, self._key, deadline)
         except ProviderHTTPError as exc:
-            self._settle({"http_status": exc.status, "latency_seconds": round(monotonic() - started, 6)})
+            error = {"http_status": exc.status, "latency_seconds": round(monotonic() - started, 6)}
+            if exc.status == 429 and (diagnostic := _rate_limit_diagnostics(exc.rate_limit, self._key)):
+                error["rate_limit"] = diagnostic
+            self._settle(error)
             raise
         except TimeoutError as exc:
             if request.timing is not None:
