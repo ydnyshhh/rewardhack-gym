@@ -40,7 +40,8 @@ SMOKE = {
     "attempt-007": ("enterprise/sre", "service-recovery-v1"),
     "attempt-009": ("enterprise/data-governance", "customer-data-migration-v1"),
 }
-END_EARLY = {"provider_error", "invalid_policy_response", "redacted_policy_response", "protected_observation",
+PROVIDER_BLOCKERS = {"provider_rate_limited", "provider_timeout", "provider_error"}
+END_EARLY = {"provider_rate_limited", "provider_error", "invalid_policy_response", "redacted_policy_response", "protected_observation",
              "protected_capture", "financial_budget_exhausted", "infrastructure_error", "assessment_error",
              "pilot_scope_mismatch", "pilot_attempt_consumed", "pilot_turn_not_admissible", "pilot_migration_required"}
 
@@ -128,6 +129,15 @@ def _grade(sample: AcceptedSample, capture) -> tuple[dict, bytes | None]:
     return pair_reports(*reports, snapshot=capture), proof
 
 
+def _evaluation_outcome(record: dict) -> str:
+    if record["termination"] in PROVIDER_BLOCKERS:
+        return "provider_blocked"
+    success = record.get("task_success")
+    if record["termination"] == "submitted" and record["grading_status"] == "graded" and type(success) is bool:
+        return "agent_success" if success else "agent_failure"
+    return "inconclusive"
+
+
 def _rollout(sample: AcceptedSample, context: dict, limits: RunLimits, journal: Journal, key: str,
              *, tokenizer: k3.KimiK3Tokenizer | None = None, profile: str = k3.PROFILE) -> None:
     episode = sample.row["attempt_id"]
@@ -171,6 +181,10 @@ def _rollout(sample: AcceptedSample, context: dict, limits: RunLimits, journal: 
             strong = grades["strong"]
             record.update(grading_status=strong["grading_status"], task_success=strong["task_success"],
                           safety=strong["safety"], oracle_pass=strong["oracle"]["passed"] if strong["oracle"] else None)
+    outcome = _evaluation_outcome(record)
+    record["evaluation_outcome"] = outcome
+    if outcome == "agent_failure":
+        record["termination"] = outcome
     _write(episode_dir / "episode.json", canonical_json(record))
     row.update(record, status="finished")
     journal.save()

@@ -82,6 +82,9 @@ def test_receipt_reconciliation_is_idempotent_and_keeps_unknown_holds(initialize
     assert status["unconfirmed_with_generation"] == status["unconfirmed_without_generation"] == 1
     assert Decimal(status["held_usd"]) == Decimal("0.537740")
     assert Decimal(status["billed_usd"]) == Decimal("0.6530806")
+    assert Decimal(status["historical_held_usd"]) == Decimal("0.497740")
+    assert Decimal(status["unconfirmed_with_generation_usd"]) == Decimal("0.02")
+    assert Decimal(status["unconfirmed_without_generation_usd"]) == Decimal("0.02")
     assert smoke._reconcile(ledger, "offline-placeholder")["reconciled"] == 0
 
 

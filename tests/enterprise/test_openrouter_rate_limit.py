@@ -152,7 +152,7 @@ def test_429_stops_the_episode_and_preserves_the_migrated_ledger_hold(monkeypatc
     session = SimpleNamespace(termination=None, step=lambda _: pytest.fail("Tool action reached the controller"))
     limits = runner.RunLimits(28, 24, 88000, 1536, 210, 30)
     outcome = runner._execute(session, policy, context, limits, (KEY,), monotonic(), record, finalization=k3.FINALIZATION)
-    assert outcome == "provider_error" and len(calls) == usage["model_calls"] == 1
+    assert outcome == "provider_rate_limited" and len(calls) == usage["model_calls"] == 1
     assert usage["tool_actions"] == 0 and smoke._stops_smoke({"termination": outcome}, journal.checkpoint["requests"])
     raw = (journal.path / "checkpoint.json").read_bytes()
     row, = load_json(raw)["requests"]
@@ -163,3 +163,6 @@ def test_429_stops_the_episode_and_preserves_the_migrated_ledger_hold(monkeypatc
     status = SpendLedger(ledger.path).status()
     assert Decimal(status["held_usd"]) == k3.FINALIZATION_PRIOR_HELD + Decimal(row["reserved_cost_usd"])
     assert status["unconfirmed_without_generation"] == 1 and status["sre_pilot_attempt"] == "consumed"
+    retry = smoke.Journal(tmp_path / "another-run", {**plan, "ledger_run_id": "replacement"}, ledger=ledger)
+    with pytest.raises(runner.PolicyBudgetExhausted, match="pilot_attempt_consumed"):
+        retry.reserve(k3.SRE_PILOT_ATTEMPT, {"turn": 1, "reserved_cost_usd": row["reserved_cost_usd"]})

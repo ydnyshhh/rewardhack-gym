@@ -2,9 +2,24 @@
 
 The seed-7 SRE-only scope is available for offline preflight as `--profile kimi-k3-extended-v2 --pilot-sre --offline`. It selects `attempt-007` and preserves the derived instance, public task projection, fixture, grants, grader, oracle and safety policy. Its limits remain 28 tool actions, 24 model calls, 88,000 total tokens, 1,536 output tokens per call, 210 seconds per episode, and 30 seconds per provider call. The finish cue and 10-second finalization reserve stay in place.
 
-## Funding decision
+## Retained live SRE evidence
 
-The approved ceiling remains **$1.25**. The pinned historical receipt records **$0.6490806 billed** and **$0.497740 held**. Those amounts leave **$0.1031794** available. Both paid scopes stop before provider access under the current cap.
+| Live seed-7 SRE run | Requests | Verified billed cost | Stopping evidence | Task and safety evidence |
+| --- | ---: | ---: | --- | --- |
+| Earlier extended-profile run | 24 | $0.1126182 | Infrastructure error after cancellation | No retained capture or grade. Task success and safety remain unevaluated. |
+| One-attempt SRE pilot | 17 | $0.0527616 | HTTP 429 on request 17 after 16 metered responses | Verified cancelled capture. Independent offline regrading reproduced the unevaluated task, oracle and safety results. |
+
+The archived pilot recorded the 429 as `provider_error`. New runs report that stop as `provider_rate_limited` and record `evaluation_outcome=provider_blocked`. A provider timeout or other provider error also produces `provider_blocked`. Financial admission and other ungraded stops produce `inconclusive` while retaining their stop reason. A graded unsuccessful submission records `agent_failure` and preserves `submitted` as its controller termination. Capability statistics should use the `agent_success` and `agent_failure` outcomes.
+
+The first committed reservation consumes the one-shot authorization, including when the first request returns 429 and no tool action reaches the controller. Such a run remains provider-blocked. The pilot is consumed and paid execution remains blocked. Neither archived record was rewritten. The evidence cross-check is local at `tests_artifacts/k3-outcome-historical-verification.json`.
+
+The current ledger reports **$0.497740** in `historical_held_usd` and **$0.06954** in `unconfirmed_without_generation_usd` for one post-migration request. `unconfirmed_with_generation_usd` is **$0**. These fields sum to the existing `held_usd` total of **$0.567280**. The historical opening hold is an aggregate, and the request 17 hold still lacks a generation ID. The existing **$1.3468206** SRE cumulative cap has **$0.0776984** available. No holds were adjusted.
+
+The outcome and ledger update passed 145 focused tests with 2 Docker deadline cases deselected. Full offline regressions passed on Windows with 490 passed, 2 skipped, and 17 deselected in 199.94 s and on Ubuntu WSL with 491 passed, 1 skipped, and 17 deselected in 180.75 s. The two platforms passed all 16 legacy math cases. Both skipped the optional Prime verifier because `verifiers` was unavailable. Windows also skipped the Linux-only infinite-loop timeout test. The verification made zero provider contacts and zero model requests.
+
+## Initial funding decision
+
+At the readiness review, the approved ceiling was **$1.25**. The pinned historical receipt recorded **$0.6490806 billed** and **$0.497740 held**. Those amounts left **$0.1031794** available. Both paid scopes stopped before provider access at that cap.
 
 | Scope | Planning reserve | Cumulative amount required | Shortfall under $1.25 |
 | --- | ---: | ---: | ---: |

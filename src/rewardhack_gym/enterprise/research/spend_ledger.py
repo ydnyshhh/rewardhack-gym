@@ -114,14 +114,20 @@ class SpendLedger:
     def status(self) -> dict:
         with self._transaction() as db:
             cap, billed, held = self._balances(db)
-            pending_ids, unlinked = db.execute("SELECT COUNT(generation), COUNT(*) - COUNT(generation) "
-                                               "FROM requests WHERE billed IS NULL").fetchone()
+            pending_ids, unlinked, identified_held, unidentified_held = db.execute(
+                "SELECT COUNT(generation), COUNT(*) - COUNT(generation), "
+                "COALESCE(SUM(CASE WHEN generation IS NOT NULL THEN reserved ELSE 0 END), 0), "
+                "COALESCE(SUM(CASE WHEN generation IS NULL THEN reserved ELSE 0 END), 0) "
+                "FROM requests WHERE billed IS NULL").fetchone()
             pilot = "migration_required"
             if cap == _units(k3.SRE_PILOT_CAP):
                 pilot = "unconsumed" if self._pilot_owner(db) is None else "consumed"
         return {"cap_usd": str(_dollars(cap)), "billed_usd": str(_dollars(billed)), "held_usd": str(_dollars(held)),
                 "remaining_usd": str(_dollars(max(0, cap - billed - held))),
+                "historical_held_usd": str(_dollars(held - identified_held - unidentified_held)),
                 "unconfirmed_with_generation": pending_ids, "unconfirmed_without_generation": unlinked,
+                "unconfirmed_with_generation_usd": str(_dollars(identified_held)),
+                "unconfirmed_without_generation_usd": str(_dollars(unidentified_held)),
                 "sre_pilot_attempt": pilot, "paid_execution": "enabled" if k3.SRE_PILOT_PAID_ENABLED else "blocked"}
 
     def _reserve_pilot(self, db, request: tuple[str, str, int], units: int, scope: str | None) -> None:

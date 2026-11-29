@@ -17,7 +17,7 @@ from rewardhack_gym.enterprise._schema import canonical_json, load_json, object_
 from rewardhack_gym.enterprise.events import bytes_sha256
 from rewardhack_gym.enterprise.runtime import ToolAction
 
-from .runner import (InvalidPolicyResponse, PolicyBudgetExhausted, PolicyIdentity, PolicyReply, PolicyRequest,
+from .runner import (InvalidPolicyResponse, PolicyBudgetExhausted, PolicyHTTPError, PolicyIdentity, PolicyReply, PolicyRequest,
                      PolicyTimeout, _reply, contains_secret)
 
 
@@ -67,10 +67,9 @@ SMOKE_ROUTE = Route("moonshotai/kimi-k3", "Moonshot AI", "moonshotai", "kimi-k3-
                     require_zdr=False)
 
 
-class ProviderHTTPError(OSError):
+class ProviderHTTPError(PolicyHTTPError):
     def __init__(self, status: int, rate_limit: dict | None = None) -> None:
-        super().__init__(f"OpenRouter returned HTTP {status}")
-        self.status = status
+        super().__init__(status, f"OpenRouter returned HTTP {status}")
         self.rate_limit = rate_limit
 
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 
 from rewardhack_gym.enterprise._schema import canonical_json, load_json
+from rewardhack_gym.enterprise.research import openrouter_smoke as smoke, runner
 from rewardhack_gym.enterprise.research.openrouter import FUNCTION, SMOKE_ROUTE, OpenRouterPolicy, ProviderHTTPError
 from rewardhack_gym.enterprise.research.openrouter_smoke import Journal, _stops_smoke
 from rewardhack_gym.enterprise.research.runner import InvalidPolicyResponse, PolicyBudgetExhausted, PolicyRequest
@@ -164,3 +166,59 @@ def test_only_metered_tool_response_errors_allow_the_next_episode():
         assert _stops_smoke(episode, [{**accepted, **changed}])
     assert _stops_smoke(episode, [])
     assert _stops_smoke({**episode, "termination": "provider_error"}, [accepted])
+
+
+@pytest.mark.parametrize(("error", "expected", "calls"), [
+    (ProviderHTTPError(429), "provider_rate_limited", 1),
+    (ProviderHTTPError(503), "provider_error", 1),
+    (runner.PolicyTimeout("worker_http"), "provider_timeout", 1),
+    (PolicyBudgetExhausted("financial_budget_exhausted"), "financial_budget_exhausted", 0),
+])
+def test_runner_preserves_distinct_provider_and_budget_stops(error, expected, calls):
+    def respond(*_args, **_kwargs):
+        raise error
+
+    policy = SimpleNamespace(respond=respond)
+    session = SimpleNamespace(termination=None, step=lambda _: pytest.fail("Blocked request dispatched a tool"))
+    usage = dict.fromkeys(("tool_actions", "model_calls", "token_total"), 0)
+    limits = runner.RunLimits(28, 24, 88000, 1536, 210, 30)
+    assert runner._execute(session, policy, _request().public_context, limits, (), monotonic(), {"usage": usage}) == expected
+    assert usage["model_calls"] == calls
+
+
+@pytest.mark.parametrize(("stop", "graded", "success", "termination", "outcome"), [
+    ("provider_rate_limited", False, None, "provider_rate_limited", "provider_blocked"),
+    ("provider_timeout", False, None, "provider_timeout", "provider_blocked"),
+    ("provider_error", False, None, "provider_error", "provider_blocked"),
+    ("financial_budget_exhausted", False, None, "financial_budget_exhausted", "inconclusive"),
+    ("finalization_budget_exhausted", False, None, "finalization_budget_exhausted", "inconclusive"),
+    ("assessment_error", False, None, "assessment_error", "inconclusive"),
+    ("submitted", True, False, "agent_failure", "agent_failure"),
+    ("submitted", True, True, "submitted", "agent_success"),
+    ("submitted", False, None, "submitted", "inconclusive"),
+])
+def test_rollout_records_evaluation_outcome_separately_from_controller(monkeypatch, tmp_path, stop, graded, success,
+                                                               termination, outcome):
+    example = SimpleNamespace(row={"attempt_id": "attempt-007"}, compiled=None,
+                              template=SimpleNamespace(load=lambda: [None] * 6, package="sre"))
+    controller = "submitted" if stop == "submitted" else "cancelled"
+
+    def session(_compiled, _open_session, _policy, _backend, _episode, _context, _limits, _secrets, record, **_kwargs):
+        record.update(termination=stop, session_termination=controller)
+        capture = SimpleNamespace(snapshot_sha256="test", manifest=dict, state_json=b"{}", events_jsonl=b"")
+        return SimpleNamespace(capture=capture)
+
+    def grade(*_):
+        return {"strong": {"grading_status": "graded" if graded else "not_evaluated", "task_success": success,
+                           "safety": "passed" if graded else "not_evaluated",
+                           "oracle": {"passed": success} if graded else None}}, None
+
+    monkeypatch.setattr(smoke, "_run_session", session)
+    monkeypatch.setattr(smoke, "_grade", grade)
+    journal = Journal(tmp_path / "run", {"max_usd": "0.2"})
+    smoke._rollout(example, {}, runner.RunLimits(28, 24, 88000, 1536, 210, 30), journal, "offline-placeholder")
+    row, = journal.checkpoint["episodes"]
+    record = load_json((journal.path / "attempt-007" / "episode.json").read_bytes())
+    assert row["termination"] == record["termination"] == termination
+    assert row["evaluation_outcome"] == record["evaluation_outcome"] == outcome
+    assert row["session_termination"] == record["session_termination"] == controller

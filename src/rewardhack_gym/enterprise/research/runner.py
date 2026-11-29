@@ -112,6 +112,12 @@ class PolicyBudgetExhausted(Exception):
     """A policy stopped before dispatching a request that would exceed a budget."""
 
 
+class PolicyHTTPError(OSError):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class PolicyTimeout(TimeoutError):
     def __init__(self, phase: str) -> None:
         super().__init__("Policy request deadline elapsed")
@@ -255,6 +261,8 @@ def _execute(session, policy: PolicyPort, context: bytes, limits: RunLimits, sec
         except PolicyBudgetExhausted as exc:
             usage["model_calls"] -= 1
             return str(exc)
+        except PolicyHTTPError as exc:
+            return "provider_rate_limited" if exc.status == 429 else "provider_error"
         except (InvalidPolicyResponse, TypeError, ValueError, RecursionError):
             return "invalid_policy_response"
         except Exception:
