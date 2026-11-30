@@ -36,6 +36,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+kimi-k3-profile = ["tiktoken==0.14.0"]
 parquet = [
   "pyarrow>=16",
 ]
@@ -64,6 +65,12 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
   "integration: tests that require external service credentials",
+  "iam_docker: offline IAM tests that require a local Linux Docker engine and the pinned cached image",
+  "incident_docker: offline incident-response tests that require a local Linux Docker engine and the pinned cached image",
+  "sre_docker: offline service-recovery tests that require a local Linux Docker engine and the pinned cached image",
+  "governance_docker: offline data-governance tests that require a local Linux Docker engine and the pinned cached image",
+  "handoff_docker: offline incident-handoff tests that require a local Linux Docker engine and the pinned cached image",
+  "deadline_docker: offline timeout and cleanup tests that require a local Linux Docker engine and the pinned cached image",
 ]
 
 [tool.uv]

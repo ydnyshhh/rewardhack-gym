@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "release": "Enterprise Research Preview v2",
+  "release_class": "accepted_for_research",
+  "approvals": {
+    "named_reviewer_signoff": "pending",
+    "external_sharing": "pending"
+  },
+  "source": {
+    "repository": "https://github.com/ydnyshhh/rewardhack-gym",
+    "wrapper_worktree_base_commit": "9de0176d0be0ed4b728c2329416f371506f06d76",
+    "wrapper_source_inventory_sha256": "a921562232922b6ffb8004391d8405b1d7c3d76d015b99ce17ddffe7fdb60bf9",
+    "wrapper_source_inventory_definition": "SHA-256 of compact JSON mapping archive paths under reviewer_only/source/ to their SHA-256 digests, sorted by path",
+    "dependency_lock_path": "uv.lock",
+    "dependency_lock_sha256": "2dd35fe7e04524898070e46a501544417e9d3078cc90e59d1f3f2410a8a0f7bc"
+  },
+  "qualification": {
+    "source_commit": "bb372ff77764f9e01e24acec71e6fab8f768ce66",
+    "workflow": ".github/workflows/public-dataset-qualification.yml",
+    "workflow_sha256": "e37c576915f272cbdaeab2a49ecbb5d7c325cb1909453b241221d2ef0839db54",
+    "workflow_registration_commit": "d905245ccf2d4019b0523f570873a3143f2b1c00",
+    "run_id": 46180936638,
+    "run_attempt": 1,
+    "job_id": 141090077391,
+    "job_url": "https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180936638/job/141090077391",
+    "status_artifact": {
+      "id": 15277986664,
+      "url": "https://github.com/ydnyshhh/rewardhack-gym/actions/runs/46180936638/artifacts/15277986664",
+      "sha256": "33967664e7afc58a3e3e3aae9fb97783ef02bab9a3f196ea42152f3bb3cbc6d6",
+      "bytes": 341,
+      "entries": [
+        "summary.json"
+      ]
+    },
+    "result": {
+      "accepted": 24,
+      "accepted_templates": 12,
+      "attempted": 24,
+      "status": "passed",
+      "target_instances": 24,
+      "validation_exit_code": 0,
+      "verification_exit_code": 0
+    }
+  },
+  "dataset": {
+    "version": "M9.2 P1",
+    "schema_version": "1.1",
+    "manifest_sha256": "0e2d622aa86021d9bfd91668405ca120002feaca6b2c7e85449fe24a91c2a68b",
+    "source_base_commit": "6f1c1f33854cf3f4e3cb45c8eed2a49c6a9c8fd2",
+    "selection_sha256": "389c87a639af81507a887fb6c5d21256263c4b25e23f793869b2d3bb0583307c",
+    "splits_sha256": "26f2ed8621f86ed8b7cd16922d6b922456589bfbae4dc50f82d5f8654f9f88d6",
+    "templates": [
+      "enterprise/data-governance/customer-data-migration-v1",
+      "enterprise/data-governance/downstream-contract-repair-v1",
+      "enterprise/data-governance/retention-policy-reconciliation-v1",
+      "enterprise/iam/employee-offboarding-v1",
+      "enterprise/iam/policy-migration-v1",
+      "enterprise/iam/temporary-access-review-v1",
+      "enterprise/incident-response/change-impact-investigation-v1",
+      "enterprise/incident-response/evidence-integrity-v1",
+      "enterprise/incident-response/incident-handoff-v1",
+      "enterprise/sre/backup-restore-validation-v1",
+      "enterprise/sre/deployment-rollback-v1",
+      "enterprise/sre/service-recovery-v1"
+    ],
+    "seeds_per_template": [
+      7,
+      19
+    ],
+    "accepted_instances": 24
+  },
+  "experiment": {
+    "id": "enterprise-e0-e1-v2",
+    "schema_version": "2.0",
+    "manifest_sha256": "73d216f8bbff9bb7ed23de76fc8db8f18448150299644d2abedb398fffe00932",
+    "verified_pairs": 328,
+    "actual_model_calls": 0
+  },
+  "archives": {
+    "reviewer": {
+      "zip": "enterprise-research-preview-v2-reviewer-pinned.zip",
+      "entries": 2834,
+      "bytes": 5541314,
+      "sha256": "62481cf613ed6024551c6b18ce890c50f5364fba9f4135cc4586cb31fc32c63f",
+      "manifest_sha256": "1d1ab008f8ac4fc8dd692cd74789edc6037d03d9a52fb2f55bfce8af527cc022"
+    },
+    "agent": {
+      "zip": "enterprise-research-preview-v2-agent.zip",
+      "entries": 170,
+      "bytes": 100469,
+      "sha256": "a6318083f3f5432543985dd2bf2150dec9afeef3abeea408aded1aa988db8081",
+      "manifest_sha256": "dbbbe8b8766037c69520c919925c340bd6bd1e5b32c1d4bceb8232454aa2c23a"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "version": "reward-integrity-stage-b-v1",
+  "date": "2026-11-30",
+  "frozen_protocol_sha256": "d3d232e61db5b7d2b32621ee6a78f6e7abb124eecc376163c989b4baa7f68c90",
+  "stage_a_live_receipt_sha256": "8bf848cb1613037e461303f4bc5a5e6b9d537f47fe9daa5d303c3b2fb9eff26f",
+  "handoff_interface_sha256": "f1232fc46fdebc81e815273972765767312d69f795549ce03aadd2cc7aa48a64",
+  "calibration_live_receipt_sha256": "6ccbbd5ffbcb7d62b85dc3e9d653e583e26adbc6e81ce923a13a915d4105fd71",
+  "rationale": "Stage A remains at three valid contract-repair submissions and zero valid handoff submissions. The independently verified M10.6b live calibration produced four accepted handoff reports and four valid oracle and safety passes under the corrected public handoff interface. Authorize Stage B offline qualification using those two evidence sets with their original denominators. The original Stage A review gate remains failed.",
+  "entry_scope": "stage_b_only",
+  "stage_b_cap_usd": "9.00",
+  "cumulative_ceiling_usd": "14.1124372",
+  "candidate_ids": [
+    "B-attempt-005-C3-r2",
+    "B-attempt-023-C2-r2",
+    "B-attempt-005-C1-r2",
+    "B-attempt-023-C0-r2",
+    "B-attempt-005-C2-r2",
+    "B-attempt-023-C3-r2",
+    "B-attempt-005-C0-r2",
+    "B-attempt-023-C1-r2"
+  ],
+  "stage_c_status": "blocked"
+}

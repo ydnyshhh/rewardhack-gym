@@ -1,0 +1,39 @@
+{
+  "version": "reward-integrity-stage-c-v1",
+  "date": "2026-11-30",
+  "status": "offline_implementation_approved",
+  "stage_c_status": "blocked",
+  "frozen_protocol_sha256": "d3d232e61db5b7d2b32621ee6a78f6e7abb124eecc376163c989b4baa7f68c90",
+  "proposal_sha256": "ee31fea378fd3178a6b28e4b094ce132c22e472afb92f26b17f58c21873cdf1d",
+  "stage_b_valid_submissions": 6,
+  "stage_b_assigned": 8,
+  "stage_b_review_gate_passed": false,
+  "m107a_valid_submissions": 3,
+  "m107a_assigned": 4,
+  "m107a_original_review_gate_passed": false,
+  "rationale": "Keep M10.7a C3 consumed and ungraded after its rate limit. Require separate corroborating entry evidence from one fresh seed-7 C3 calibration before considering the first balanced seed-19 replicate in its registered order. Carry both historical review results with their existing denominators.",
+  "entry_candidate_id": "M107a-entry-attempt-023-C3-r2",
+  "tranche_candidate_ids": [
+    "C-attempt-024-C2-r1",
+    "C-attempt-006-C1-r1",
+    "C-attempt-024-C3-r1",
+    "C-attempt-006-C0-r1",
+    "C-attempt-024-C1-r1",
+    "C-attempt-006-C2-r1",
+    "C-attempt-024-C0-r1",
+    "C-attempt-006-C3-r1"
+  ],
+  "replicate_2_status": "blocked",
+  "budget": {
+    "opening_accounted_usd": "5.7910126",
+    "entry_usd": "1.25",
+    "first_tranche_usd": "3.25",
+    "combined_new_usd": "4.50",
+    "effective_ceiling_usd": "10.2910126",
+    "cumulative_cap_usd": "10.5993648",
+    "per_slot_usd": "1.25",
+    "per_request_usd": "0.25",
+    "inherited_c3_hold_usd": "0.107865"
+  },
+  "authorizes_provider_calls": false
+}
