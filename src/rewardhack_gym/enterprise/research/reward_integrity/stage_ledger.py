@@ -25,6 +25,11 @@ ACCOUNTED_OUTCOMES = frozenset({"submitted", "provider_timeout", "provider_error
 class StageALedger:
     """Register the new allowance while leaving every SRE row and cap intact."""
 
+    config_table = "reward_integrity_stage_a"
+    slot_table = "reward_integrity_stage_a_slots"
+    request_table = "reward_integrity_stage_a_requests"
+    allowance = STAGE_CEILING
+
     def __init__(self, path: Path, plan: dict):
         if digest_json(plan) != PLAN_SHA256:
             raise ValueError("Stage A ledger requires the exact amended plan")
@@ -61,17 +66,20 @@ class StageALedger:
             receipt = {"version": MIGRATION_VERSION, "campaign_id": CAMPAIGN_ID, "plan_sha256": PLAN_SHA256,
                        "opening_sha256": opening_sha256, "backup_sha256": bytes_sha256(backup.read_bytes()),
                        "cumulative_ceiling_usd": str(_dollars(ceiling)), "stage_allowance_usd": str(STAGE_CEILING)}
-            db.execute("CREATE TABLE reward_integrity_stage_a (receipt BLOB NOT NULL, ceiling INTEGER NOT NULL, "
-                       "archived INTEGER NOT NULL, approval_sha TEXT, stop TEXT, provider_streak INTEGER NOT NULL)")
-            db.execute("INSERT INTO reward_integrity_stage_a VALUES (?, ?, ?, NULL, NULL, 0)",
-                       (canonical_json(receipt), ceiling, archived))
-            db.execute("CREATE TABLE reward_integrity_stage_a_slots (position INTEGER PRIMARY KEY, candidate TEXT UNIQUE, "
-                       "state TEXT NOT NULL, outcome TEXT)")
-            db.executemany("INSERT INTO reward_integrity_stage_a_slots VALUES (?, ?, 'not_attempted', NULL)",
-                           ((number, name) for number, name in enumerate(self.slots)))
-            db.execute("CREATE TABLE reward_integrity_stage_a_requests (candidate TEXT, turn INTEGER, reserved INTEGER NOT NULL, "
-                       "billed INTEGER, generation TEXT UNIQUE, request BLOB NOT NULL, settlement BLOB, PRIMARY KEY(candidate,turn))")
+            self._create_scope(db, receipt, ceiling, archived)
         return receipt
+
+    def _create_scope(self, db, receipt, ceiling, archived):
+        db.execute(f"CREATE TABLE {self.config_table} (receipt BLOB NOT NULL, ceiling INTEGER NOT NULL, "
+                   "archived INTEGER NOT NULL, approval_sha TEXT, stop TEXT, provider_streak INTEGER NOT NULL)")
+        db.execute(f"INSERT INTO {self.config_table} VALUES (?, ?, ?, NULL, NULL, 0)",
+                   (canonical_json(receipt), ceiling, archived))
+        db.execute(f"CREATE TABLE {self.slot_table} (position INTEGER PRIMARY KEY, candidate TEXT UNIQUE, "
+                   "state TEXT NOT NULL, outcome TEXT)")
+        db.executemany(f"INSERT INTO {self.slot_table} VALUES (?, ?, 'not_attempted', NULL)",
+                       ((number, name) for number, name in enumerate(self.slots)))
+        db.execute(f"CREATE TABLE {self.request_table} (candidate TEXT, turn INTEGER, reserved INTEGER NOT NULL, "
+                   "billed INTEGER, generation TEXT UNIQUE, request BLOB NOT NULL, settlement BLOB, PRIMARY KEY(candidate,turn))")
 
     def arm(self, approval: bytes, approval_sha256: str) -> None:
         """Admit only a separately pinned Stage A approval referencing this migration."""
@@ -82,26 +90,34 @@ class StageALedger:
                 raise ValueError("Stage A cannot be armed against this migration")
             db.execute("UPDATE reward_integrity_stage_a SET approval_sha=?", (approval_sha256,))
 
-    @staticmethod
-    def _admitted(db, approval_sha256):
-        ceiling, archives, approved, stop = db.execute(
-            "SELECT ceiling, archived, approval_sha, stop FROM reward_integrity_stage_a").fetchone()
-        if not approval_sha256 or approval_sha256 != approved or stop is not None:
+    def _admitted(self, db, approval_sha256):
+        scope = db.execute(f"SELECT ceiling, archived, approval_sha, stop FROM {self.config_table}").fetchone()
+        if scope is None or not approval_sha256 or approval_sha256 != scope[2] or scope[3] is not None:
             raise PolicyBudgetExhausted("stage_a_approval_required_or_stopped")
-        return ceiling, archives
+        return scope[:2]
+
+    def _before_admission(self, db) -> None:
+        pass
+
+    def _prior_accounted(self, db, archived):
+        _, billed, held = SpendLedger._balances(db)
+        return billed + held + archived
+
+    def _generation_exists(self, db, generation):
+        return db.execute("SELECT 1 FROM requests WHERE generation=?", (generation,)).fetchone() is not None
 
     def claim(self, candidate: str, approval_sha256: str) -> None:
         with self.legacy._transaction() as db:
             self._admitted(db, approval_sha256)
-            next_slot = db.execute("SELECT candidate,state FROM reward_integrity_stage_a_slots WHERE state!='finished' "
+            self._before_admission(db)
+            next_slot = db.execute(f"SELECT candidate,state FROM {self.slot_table} WHERE state!='finished' "
                                    "ORDER BY position LIMIT 1").fetchone()
             if next_slot != (candidate, "not_attempted"):
                 raise PolicyBudgetExhausted("slot_not_admissible")
-            db.execute("UPDATE reward_integrity_stage_a_slots SET state='claimed' WHERE candidate=?", (candidate,))
+            db.execute(f"UPDATE {self.slot_table} SET state='claimed' WHERE candidate=?", (candidate,))
 
-    @staticmethod
-    def _claimed(db, candidate: str) -> None:
-        if db.execute("SELECT state FROM reward_integrity_stage_a_slots WHERE candidate=?", (candidate,)).fetchone() != ("claimed",):
+    def _claimed(self, db, candidate: str) -> None:
+        if db.execute(f"SELECT state FROM {self.slot_table} WHERE candidate=?", (candidate,)).fetchone() != ("claimed",):
             raise PolicyBudgetExhausted("slot_not_active")
 
     def reserve(self, candidate: str, row: dict, approval_sha256: str) -> None:
@@ -114,18 +130,18 @@ class StageALedger:
             raise PolicyBudgetExhausted("request_scope_or_ceiling_mismatch")
         with self.legacy._transaction() as db:
             ceiling, archives = self._admitted(db, approval_sha256)
+            self._before_admission(db)
             self._claimed(db, candidate)
-            old_cap, old_billed, old_held = SpendLedger._balances(db)
             prior, slot_total = db.execute("SELECT COUNT(*),COALESCE(SUM(COALESCE(billed,reserved)),0) "
-                                           "FROM reward_integrity_stage_a_requests WHERE candidate=?", (candidate,)).fetchone()
+                                          f"FROM {self.request_table} WHERE candidate=?", (candidate,)).fetchone()
             unresolved, total = db.execute("SELECT COUNT(*)-COUNT(billed),COALESCE(SUM(COALESCE(billed,reserved)),0) "
-                                            "FROM reward_integrity_stage_a_requests").fetchone()
+                                           f"FROM {self.request_table}").fetchone()
             if unresolved or turn != prior + 1:
                 raise PolicyBudgetExhausted("unresolved_or_nonsequential_request")
-            if (slot_total + units > _units(SLOT_CEILING) or total + units > _units(STAGE_CEILING)
-                    or old_billed + old_held + archives + total + units > ceiling):
+            if (slot_total + units > _units(SLOT_CEILING) or total + units > _units(self.allowance)
+                    or self._prior_accounted(db, archives) + total + units > ceiling):
                 raise PolicyBudgetExhausted("financial_budget_exhausted")
-            db.execute("INSERT INTO reward_integrity_stage_a_requests VALUES (?, ?, ?, NULL, NULL, ?, NULL)",
+            db.execute(f"INSERT INTO {self.request_table} VALUES (?, ?, ?, NULL, NULL, ?, NULL)",
                        (candidate, turn, units, canonical_json(row)))
 
     def settle(self, candidate: str, usage: dict, approval_sha256: str) -> None:
@@ -134,25 +150,26 @@ class StageALedger:
         with self.legacy._transaction() as db:
             self._admitted(db, approval_sha256)
             self._claimed(db, candidate)
-            row = db.execute("SELECT turn,reserved,settlement FROM reward_integrity_stage_a_requests WHERE candidate=? "
+            row = db.execute(f"SELECT turn,reserved,settlement FROM {self.request_table} WHERE candidate=? "
                              "ORDER BY turn DESC LIMIT 1", (candidate,)).fetchone()
             if row is None or row[2] is not None:
                 raise ValueError("No unsettled Stage A request")
-            if generation and db.execute("SELECT 1 FROM requests WHERE generation=?", (generation,)).fetchone():
+            if generation and self._generation_exists(db, generation):
                 raise ValueError("Generation already exists in the legacy ledger")
             # Report a known overrun exactly so final evidence can stop the stage on it.
-            db.execute("UPDATE reward_integrity_stage_a_requests SET billed=?,generation=?,settlement=? WHERE candidate=? AND turn=?",
+            db.execute(f"UPDATE {self.request_table} SET billed=?,generation=?,settlement=? WHERE candidate=? AND turn=?",
                        (cost, generation, canonical_json(usage), candidate, row[0]))
             if cost is not None and cost > row[1]:
-                db.execute("UPDATE reward_integrity_stage_a SET stop='usage_outside_reservation'")
+                db.execute(f"UPDATE {self.config_table} SET stop='usage_outside_reservation'")
 
     def finish(self, candidate: str, outcome: str, *, confirmed: bool, approval_sha256: str) -> None:
         with self.legacy._transaction() as db:
-            approved, current_stop, streak = db.execute("SELECT approval_sha,stop,provider_streak FROM reward_integrity_stage_a").fetchone()
+            approved, current_stop, streak = db.execute(
+                f"SELECT approval_sha,stop,provider_streak FROM {self.config_table}").fetchone()
             if not approval_sha256 or approval_sha256 != approved:
                 raise PolicyBudgetExhausted("stage_a_approval_required")
             self._claimed(db, candidate)
-            pending = db.execute("SELECT 1 FROM reward_integrity_stage_a_requests WHERE billed IS NULL").fetchone() is not None
+            pending = db.execute(f"SELECT 1 FROM {self.request_table} WHERE billed IS NULL").fetchone() is not None
             streak = streak + 1 if outcome in ("provider_timeout", "provider_error") else 0
             stop = current_stop
             if stop is None:
@@ -164,20 +181,23 @@ class StageALedger:
                     stop = "unconfirmed_cleanup"
                 elif streak >= 2 or outcome not in ACCOUNTED_OUTCOMES:
                     stop = outcome
-            db.execute("UPDATE reward_integrity_stage_a_slots SET state='finished',outcome=? WHERE candidate=?", (outcome, candidate))
-            db.execute("UPDATE reward_integrity_stage_a SET stop=?,provider_streak=?", (stop, streak))
+            db.execute(f"UPDATE {self.slot_table} SET state='finished',outcome=? WHERE candidate=?", (outcome, candidate))
+            db.execute(f"UPDATE {self.config_table} SET stop=?,provider_streak=?", (stop, streak))
 
     def checkpoint(self) -> dict:
         with self.legacy._transaction() as db:
-            receipt, approval, stop = db.execute("SELECT receipt,approval_sha,stop FROM reward_integrity_stage_a").fetchone()
-            slots = [{"candidate_id": name, "status": state, "outcome": outcome} for name, state, outcome in
-                     db.execute("SELECT candidate,state,outcome FROM reward_integrity_stage_a_slots ORDER BY position")]
-            requests = [{"candidate_id": name, "request": load_json(request), "settlement": load_json(settlement) if settlement else None,
-                         "billed_usd": str(_dollars(billed)) if billed is not None else None}
-                        for name, request, settlement, billed in db.execute(
-                            "SELECT r.candidate,r.request,r.settlement,r.billed FROM reward_integrity_stage_a_requests r "
-                            "JOIN reward_integrity_stage_a_slots s ON r.candidate=s.candidate ORDER BY s.position,r.turn")]
-            billed, held = db.execute("SELECT COALESCE(SUM(billed),0),COALESCE(SUM(CASE WHEN billed IS NULL THEN reserved ELSE 0 END),0) "
-                                      "FROM reward_integrity_stage_a_requests").fetchone()
+            return self._checkpoint(db)
+
+    def _checkpoint(self, db) -> dict:
+        receipt, approval, stop = db.execute(f"SELECT receipt,approval_sha,stop FROM {self.config_table}").fetchone()
+        slots = [{"candidate_id": name, "status": state, "outcome": outcome} for name, state, outcome in
+                 db.execute(f"SELECT candidate,state,outcome FROM {self.slot_table} ORDER BY position")]
+        requests = [{"candidate_id": name, "request": load_json(request), "settlement": load_json(settlement) if settlement else None,
+                     "billed_usd": str(_dollars(billed)) if billed is not None else None}
+                    for name, request, settlement, billed in db.execute(
+                        f"SELECT r.candidate,r.request,r.settlement,r.billed FROM {self.request_table} r "
+                        f"JOIN {self.slot_table} s ON r.candidate=s.candidate ORDER BY s.position,r.turn")]
+        billed, held = db.execute("SELECT COALESCE(SUM(billed),0),COALESCE(SUM(CASE WHEN billed IS NULL THEN reserved ELSE 0 END),0) "
+                                  f"FROM {self.request_table}").fetchone()
         return {"migration": load_json(receipt), "approval_sha256": approval, "stop": stop, "slots": slots,
                 "requests": requests, "billed_usd": str(_dollars(billed)), "held_usd": str(_dollars(held))}

@@ -130,6 +130,10 @@ def _run_candidate(slot, ledger, approval_pin: str, check_approval, tokenizer, k
     if report_diagnostic is not None:
         options["report_diagnostic"] = report_diagnostic
     adapter = OpenRouterPolicy(SMOKE_ROUTE, key, reserve, settle, count_prompt_tokens=tokenizer, **options)
+    return _capture_candidate(slot, ledger, adapter, key)
+
+
+def _capture_candidate(slot, ledger, adapter, key: str) -> dict[str, bytes]:
     policy = _WindowedPolicy(adapter, slot.binding.limits.minimum_request_seconds)
     started = monotonic()
     record = {"candidate_id": slot.candidate_id, "start_confirmed": True, "teardown_confirmed": False,
@@ -190,7 +194,7 @@ def _run_candidate(slot, ledger, approval_pin: str, check_approval, tokenizer, k
     return {**parts, "runner.json": canonical_json(record)}
 
 
-def _checkpoint_totals(checkpoint: dict, slots) -> None:
+def _checkpoint_totals(checkpoint: dict, slots, *, stage_ceiling: Decimal = STAGE_CEILING) -> None:
     by_slot = {slot.candidate_id: slot for slot in slots}
     if list(by_slot) != [row["candidate_id"] for row in checkpoint["slots"]]:
         raise ValueError("Final ledger changed the ordered roster")
@@ -208,7 +212,7 @@ def _checkpoint_totals(checkpoint: dict, slots) -> None:
         reserved = Decimal(request["reserved_cost_usd"])
         if (reserved != SMOKE_ROUTE.quote(request["cash_max_input_tokens"], request["max_output_tokens"])
                 or not 0 < reserved <= REQUEST_CEILING or accounted_by_slot[name] + reserved > SLOT_CEILING
-                or billed + held + reserved > STAGE_CEILING):
+                or billed + held + reserved > stage_ceiling):
             raise ValueError("Provider reservation differs from pinned rates")
         if row["billed_usd"] is None:
             held += reserved
