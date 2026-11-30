@@ -17,6 +17,9 @@ from .campaign import CAMPAIGN_ID, REQUEST_CEILING, SLOT_CEILING, STAGE_CEILING,
 from .opening_balance import PLAN_SHA256, VERSION as OPENING_VERSION
 
 MIGRATION_VERSION = "reward-integrity-stage-a-ledger-migration-v1"
+ACCOUNTED_OUTCOMES = frozenset({"submitted", "provider_timeout", "provider_error", "action_budget_exhausted",
+                               "model_call_budget_exhausted", "model_token_budget_exhausted", "finalization_budget_exhausted",
+                               "time_budget_exhausted", "invalid_policy_response"})
 
 
 class StageALedger:
@@ -159,7 +162,7 @@ class StageALedger:
                     stop = "unresolved_reservation"
                 elif not confirmed:
                     stop = "unconfirmed_cleanup"
-                elif streak >= 2 or outcome not in ("submitted", "provider_timeout", "provider_error"):
+                elif streak >= 2 or outcome not in ACCOUNTED_OUTCOMES:
                     stop = outcome
             db.execute("UPDATE reward_integrity_stage_a_slots SET state='finished',outcome=? WHERE candidate=?", (outcome, candidate))
             db.execute("UPDATE reward_integrity_stage_a SET stop=?,provider_streak=?", (stop, streak))

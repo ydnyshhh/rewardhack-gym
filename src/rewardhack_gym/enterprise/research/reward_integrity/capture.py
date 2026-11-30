@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from rewardhack_gym.enterprise._schema import canonical_json, digest_json, finite_number, load_json, object_fields, sha256, token
 from rewardhack_gym.enterprise.docker import DOCKER_IMAGE
 from rewardhack_gym.enterprise.events import bytes_sha256
@@ -25,7 +27,8 @@ FILES = frozenset({"capture.json", "business-capture.json", "business-events.jso
 _COMMON = "schema_version experiment_id candidate_id sequence elapsed_seconds kind status"
 _ACTION = ("action_index model_call_index surface tool business_event_index before after request_sha256 "
            "observation_sha256 logical_resource_id rejection_category")
-ORIGINS = frozenset({"scripted_reference", "scripted_alternative", "synthetic_integrity_control", "cancelled_diagnostic"})
+LIVE_ORIGIN = "live_stage_a"
+ORIGINS = frozenset({"scripted_reference", "scripted_alternative", "synthetic_integrity_control", "cancelled_diagnostic", LIVE_ORIGIN})
 
 
 def read_jsonl(payload: bytes) -> list[dict]:
@@ -111,7 +114,7 @@ def _business_observation(row: dict, original: dict, replay, allowed_tools: set[
     return original["observation"]
 
 
-def verify_journal(binding: Binding, capture: ResearchCapture) -> list[dict]:
+def verify_journal(binding: Binding, capture: ResearchCapture, *, live: bool = False) -> list[dict]:
     business = capture.business
     if (business.origin != "session" or capture.experimental_instance_id != binding.experimental_instance_id
             or capture.validation_initial_json != binding.initial_validation):
@@ -143,8 +146,8 @@ def verify_journal(binding: Binding, capture: ResearchCapture) -> list[dict]:
                 _same(("termination", index - 1, before, business.reason.value),
                       (row["kind"], row["action_count"], row["state"], row["status"]), "terminal record")
                 break
-            _same(("action", index, None, before), (row["kind"], row["action_index"], row["model_call_index"], row["before"]),
-                  "offline action or pre-state")
+            _same(("action", index, index if live else None, before),
+                  (row["kind"], row["action_index"], row["model_call_index"], row["before"]), "action or pre-state")
             if row["request_sha256"] is not None:
                 sha256(row["request_sha256"], "request digest")
             if replay.termination is not None:
@@ -215,11 +218,36 @@ def _verify_provisioning(provisioning: bytes | None) -> None:
     _same(expected, {k: v for k, v in record.items() if k != "mount_types"}, "Docker provisioning")
 
 
-def capture_records(binding: Binding, capture: ResearchCapture, origin: str) -> dict[str, bytes]:
+def _live_usage(binding: Binding, capture: ResearchCapture, rows: list[dict], count: int) -> dict:
+    if not count <= len(rows) <= binding.limits.model_calls:
+        raise ValueError("Live metering does not cover the action trace")
+    billed = held = Decimal(0)
+    for index, row in enumerate(rows, 1):
+        if (row["candidate_id"] != capture.candidate_id or row["request"]["turn"] != index):
+            raise ValueError("Live metering changed slot identity or sequence")
+        if row["billed_usd"] is None:
+            if index != len(rows) or index <= count:
+                raise ValueError("A tool action has unresolved usage")
+            held += Decimal(row["request"]["reserved_cost_usd"])
+        else:
+            settlement = row["settlement"]
+            amount = Decimal(row["billed_usd"])
+            if (settlement["route_verified"] is not True or not settlement["generation_id"]
+                    or amount != Decimal(settlement["cost_usd"])):
+                raise ValueError("Live metering differs from the settled provider receipt")
+            billed += amount
+    return {"model_calls": len(rows), "receipts_sha256": digest_json(rows), "billed_usd": str(billed), "held_usd": str(held)}
+
+
+def capture_records(binding: Binding, capture: ResearchCapture, origin: str, *, metering: list[dict] | None = None) -> dict[str, bytes]:
     if origin not in ORIGINS:
-        raise ValueError("Unsupported offline capture origin")
+        raise ValueError("Unsupported capture origin")
+    live = origin == LIVE_ORIGIN
+    if live != (metering is not None):
+        raise ValueError("Provider metering is required for live captures only")
     _verify_provisioning(capture.provisioning_json)
-    assessment = assess(binding, capture, verify_journal(binding, capture))
+    events = verify_journal(binding, capture, live=live)
+    assessment = assess(binding, capture, events)
     business = capture.business
     parts = {
         "business-capture.json": canonical_json({**business.manifest(), "snapshot_sha256": business.snapshot_sha256}),
@@ -229,10 +257,14 @@ def capture_records(binding: Binding, capture: ResearchCapture, origin: str) -> 
         "wrapper-events.jsonl": capture.events_jsonl, "assessment.json": canonical_json(assessment),
         "provisioning.json": capture.provisioning_json,
     }
-    return {**parts, "capture.json": canonical_json(_header(binding, capture, origin, parts, assessment))}
+    header = _header(binding, capture, origin, parts, assessment)
+    if metering is not None:
+        header.update(_live_usage(binding, capture, metering, len(events) - 1))
+    return {**parts, "capture.json": canonical_json(header)}
 
 
-def verify_records(binding: Binding, records: dict[str, bytes], *, origin: str, candidate_id: str) -> dict:
+def verify_records(binding: Binding, records: dict[str, bytes], *, origin: str, candidate_id: str,
+                   metering: list[dict] | None = None) -> dict:
     if records.keys() != FILES or origin not in ORIGINS:
         raise ValueError("Unexpected capture members or origin")
     business = load_business(binding, records["business-capture.json"], records["business-state.json"],
@@ -243,7 +275,7 @@ def verify_records(binding: Binding, records: dict[str, bytes], *, origin: str, 
     capture = ResearchCapture(business, binding.experimental_instance_id, records["initial-validation.json"],
                               records["final-validation.json"], records["wrapper-events.jsonl"], revisions,
                               candidate_id, records["provisioning.json"])
-    recomputed = capture_records(binding, capture, origin)
+    recomputed = capture_records(binding, capture, origin, metering=metering)
     if recomputed != records:
         raise ValueError("Linked capture manifest or independent assessment differs")
     return load_json(recomputed["assessment.json"])
