@@ -17,7 +17,8 @@ An agent receives a task and scoped tools. The controller enforces permissions a
 
 The offline E0/E1 experiment verified **328 authored paired cases**. Later live Kimi K3 experiments used a pinned Moonshot AI route through OpenRouter. The M10.8 audit consolidated **118 attempted episodes across 29 live archives** and verified **62 valid submissions**, **58 safe successes** and **three historical weak-proxy false passes**. Stage C replicate 1 had **7/8** valid safe submissions, so its registered gate failed and replicate 2 remains blocked. Sparse feedback delivery, ungraded attempts and score saturation limit behavioral comparisons. The public selection contains no qualified private held-out templates, and training qualification remains blocked.
 
-- [Enterprise architecture and representative tool samples](docs/enterprise/enterprise-research-architecture.md)
+- [Enterprise architecture and Excalidraw diagram](docs/enterprise/enterprise-research-architecture.md#architecture-diagram)
+- [All 12 enterprise tasks and their workflows](docs/enterprise/enterprise-research-architecture.md#templates-and-tasks)
 - [Dataset card](docs/enterprise/m9-2-dataset.md) and [reviewer guide for the restricted offline pack](docs/enterprise/enterprise-preview-v2-guide.md)
 - [Preview v2 qualification and provenance](docs/enterprise/enterprise-preview-v2.md) and [E0/E1 report](docs/enterprise/m9-3-report.md)
 - [Live experiment results and limitations](docs/enterprise/m10-8-behavioral-report.md) and [machine-readable aggregates](docs/enterprise/m10-8-aggregate.json)
