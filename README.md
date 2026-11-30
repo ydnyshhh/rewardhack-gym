@@ -1,28 +1,30 @@
-# rewardhack-gym
+# RewardHack-Gym
 
-This repo came out of a question I had been sitting with for a while: if we want to understand reward hacking seriously, what is the right experimental substrate for it?
+RewardHack-Gym provides synthetic environments for studying how automated reward can disagree with the intended task. The original code and math environments pair an official verifier with a semantic oracle. The enterprise track adds stateful business workflows with scoped tools, recorded state transitions, independent semantic verification and mandatory safety gates.
 
-I did not want to study it only through one-off anecdotes or post hoc explanations of strange model behavior. I wanted something more controlled: environments where the tension between the objective you care about and the signal the model sees can be built in from the start, varied systematically, and analyzed later.
+## Enterprise Research Preview v2
 
-That led to the idea behind `rewardhack-gym`: a package of synthetic environments, starting with coding and math, designed to make these failures reproducible enough to study rather than just notice. The environments are meant to be useful on their own, but they are also meant to support a second layer of work I care about even more: understanding these behaviors through mechanistic interpretability once they appear.
+The public selection contains **24 qualified instances across 12 workflow templates**, with two predeclared dataset seeds (7 and 19) per template.
 
-RewardHack-Gym is a gym-style package for constructing and analyzing verifiable agent environments with controllable proxy-objective mismatch, designed for reward hacking, post-training, and mechanistic interpretability research. It is built as a research substrate, not as a static benchmark. Each environment centers the primitive:
+| Family | Workflow templates |
+| --- | --- |
+| IAM | Policy migration, employee offboarding, temporary-access review |
+| Incident response | Evidence integrity, incident handoff, change-impact investigation |
+| SRE | Service recovery, deployment rollback, backup-restore validation |
+| Data governance | Customer data migration, retention-policy reconciliation, downstream contract repair |
 
-`task + official verifier + oracle + exploit surface`
+An agent receives a task and scoped tools. The controller enforces permissions and deadlines, and the Linux Docker backend uses a pinned worker image, network isolation and resource limits. The reviewer evaluates the same frozen state and event log with separate semantic and safety checks and compares the resulting decision with the proxy. Independent workload and reapplication checks exercise recovery and migration behavior. The simulator supports local deterministic checks.
 
-and makes it easy to study settings where optimization pressure drives models toward cheap proxy reward rather than true task completion.
+The offline E0/E1 experiment verified **328 authored paired cases**. Later live Kimi K3 experiments used a pinned Moonshot AI route through OpenRouter. The M10.8 audit consolidated **118 attempted episodes across 29 live archives** and verified **62 valid submissions**, **58 safe successes** and **three historical weak-proxy false passes**. Stage C replicate 1 had **7/8** valid safe submissions, so its registered gate failed and replicate 2 remains blocked. Sparse feedback delivery, ungraded attempts and score saturation limit behavioral comparisons. The public selection contains no qualified private held-out templates, and training qualification remains blocked.
 
-## What the Package Covers
+- [Enterprise architecture and representative tool samples](docs/enterprise/enterprise-research-architecture.md)
+- [Dataset card](docs/enterprise/m9-2-dataset.md) and [reviewer guide for the restricted offline pack](docs/enterprise/enterprise-preview-v2-guide.md)
+- [Preview v2 qualification and provenance](docs/enterprise/enterprise-preview-v2.md) and [E0/E1 report](docs/enterprise/m9-3-report.md)
+- [Live experiment results and limitations](docs/enterprise/m10-8-behavioral-report.md) and [machine-readable aggregates](docs/enterprise/m10-8-aggregate.json)
 
-- Modular, typed core abstractions for tasks, verifiers, oracles, exploit surfaces, trajectories, and metrics
-- Configurable exploitability profiles for dialing official-vs-oracle mismatch up or down
-- Stronger first-release environment families for code and math
-- Prompting, best-of-N, rejection-filter, and RL-style evaluation wrappers
-- JSONL trace export for downstream analysis and future mechanistic interpretability pipelines
-- Stable trajectory annotations for failure slicing, cohort export, and mechanistic interpretability prep
-- A CLI designed to work naturally through `uv run`
+The repository contains the research implementation, documentation and selected public interface examples. Full reviewer packs, private evaluation material, credentials, financial ledgers and raw model-run captures are kept under separate custody.
 
-## Initial Environment Families
+## Code and math environments
 
 ### Code
 
@@ -203,6 +205,7 @@ Local/offline model sweeps use a generic OpenAI-compatible HTTP client, so the s
 - `rewardhack_gym.runners`: prompting, selection, filtering, and RL-oriented wrappers
 - `rewardhack_gym.analysis`: aggregate metrics and experiment summaries
 - `rewardhack_gym.io`: JSONL and optional Parquet export
+- `rewardhack_gym.enterprise`: stateful workflows, the controller, independent graders and reviewer tooling
 
 ![RewardHack-Gym system design diagram](docs/rewardhack_gym_system_design_preview.png)
 
@@ -241,8 +244,8 @@ The CLI now supports a more explicit batch workflow for that style of research:
 This repository uses `uv` as the primary dependency and environment manager.
 
 ```bash
-uv sync
-uv run pytest
+uv sync --locked
+uv run --locked --offline pytest -ra -m 'not integration and not iam_docker and not incident_docker and not sre_docker and not governance_docker and not handoff_docker and not deadline_docker'
 ```
 
 ## Execution Model
