@@ -236,6 +236,13 @@ def provider_preflight(manifest, raw, pin, key, *, catalogue=check_route, key_bu
     return proof
 
 
+def _isolated_worker_paths(modules):
+    # Avoid nested string escapes in the Python command sent to the child interpreter.
+    code = "import importlib, sys; print(*(importlib.import_module(n).__file__ for n in sys.argv[1:]), sep=chr(10))"
+    raw = subprocess.check_output([sys.executable, "-I", "-B", "-c", code, *modules], timeout=10)
+    return tuple(Path(path).resolve() for path in raw.decode().splitlines())
+
+
 def _hosted(approval, path, git, source, manifest):
     ci = pinned_json(path, approval["hosted_ci_sha256"])
     commit = ci["source_commit"]
@@ -245,11 +252,9 @@ def _hosted(approval, path, git, source, manifest):
     _git(git, "merge-base", "--is-ancestor", BASE_COMMIT, commit)
     # The provider worker itself uses isolated Python, so PYTHONPATH alone cannot satisfy this check.
     modules = ("rewardhack_gym.enterprise.research._openrouter_worker", "rewardhack_gym.enterprise.research.openrouter")
-    code = "import importlib,sys; print('\n'.join(importlib.import_module(n).__file__ for n in sys.argv[1:]))"
-    paths = subprocess.check_output([sys.executable, "-I", "-B", "-c", code, *modules], timeout=10).decode().splitlines()
-    for name, path in zip(modules, paths, strict=True):
+    for name, path in zip(modules, _isolated_worker_paths(modules), strict=True):
         relative = Path("src")/Path(*name.split(".")).with_suffix(".py")
-        if not Path(path).resolve().samefile(source/relative):
+        if not path.samefile(source/relative):
             raise ValueError("Isolated provider worker does not resolve to the exact hosted source")
 
 

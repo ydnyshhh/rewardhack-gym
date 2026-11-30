@@ -41,6 +41,14 @@ from test_reward_integrity_stage_ledger import state
 PROTOCOL = Path(__file__).resolve().parents[2]/"configs/enterprise/research/reward-integrity-v1-preregistration.json"
 
 
+def test_isolated_worker_probe_executes_python_and_reports_both_paths():
+    prefix = "rewardhack_gym.enterprise.research."
+    modules = (prefix+"_openrouter_worker", prefix+"openrouter")
+    paths = stage_c._isolated_worker_paths(modules)
+    assert tuple(path.name for path in paths) == ("_openrouter_worker.py", "openrouter.py")
+    assert all(path.is_absolute() and path.is_file() for path in paths)
+
+
 def _slot(name, attempt, condition):
     binding = bind_attempt(PROTOCOL, attempt, condition)
     projection = {"schema_version": "1.0", "tools": {grant.tool: {} for grant in binding.compiled.task.tool_scope.grants}}
