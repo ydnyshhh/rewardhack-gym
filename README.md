@@ -2,23 +2,48 @@
 
 RewardHack-Gym provides synthetic environments for studying how automated reward can disagree with the intended task. The original code and math environments pair an official verifier with a semantic oracle. The enterprise track adds stateful business workflows with scoped tools, recorded state transitions, independent semantic verification and mandatory safety gates.
 
-## Enterprise Research Preview v2
+[RewardHack-Gym internals](#rewardhack-gym-internals) · [Enterprise environments](#enterprise-environments)
 
-The public selection contains **24 qualified instances across 12 workflow templates**, with two predeclared dataset seeds (7 and 19) per template.
+## RewardHack-Gym internals
 
-| Family | Workflow templates |
-| --- | --- |
-| IAM | Policy migration, employee offboarding, temporary-access review |
-| Incident response | Evidence integrity, incident handoff, change-impact investigation |
-| SRE | Service recovery, deployment rollback, backup-restore validation |
-| Data governance | Customer data migration, retention-policy reconciliation, downstream contract repair |
+The environment registry selects a task. The official verifier and semantic oracle evaluate the same output, and the trajectory records where their decisions agree or diverge. CLI and Python entry points share this flow.
+
+![RewardHack-Gym internals from task selection through paired evaluation and trace export](docs/rewardhack_gym_system_design_preview.png)
+
+[Editable RewardHack-Gym Excalidraw diagram](docs/rewardhack_gym_system_design.excalidraw)
+
+## Enterprise environments
+
+Enterprise Research Preview v2 has **24 qualified task instances across 12 workflow templates**. Each template defines a business workflow and its tools. Seeds 7 and 19 provide two cases per template. An episode is one attempt at a case.
+
+![Enterprise environment internals showing the shared controller, handoff and contract-repair runtimes, model-visible feedback, and independent grading](docs/enterprise/enterprise-environment-internals.png)
+
+[Editable enterprise Excalidraw diagram](docs/enterprise/enterprise-environment-internals.excalidraw)
 
 An agent receives a task and scoped tools. The controller enforces permissions and deadlines, and the Linux Docker backend uses a pinned worker image, network isolation and resource limits. The reviewer evaluates the same frozen state and event log with separate semantic and safety checks and compares the resulting decision with the proxy. Independent workload and reapplication checks exercise recovery and migration behavior. The simulator supports local deterministic checks.
 
+### Enterprise workflow tasks
+
+| Family | Template | What the agent does |
+| --- | --- | --- |
+| IAM | Policy migration | Repair effective access after a role-policy revision and replay public access checks. |
+| IAM | Employee offboarding | Revoke departing access and transfer owned work to the appropriate successor. |
+| IAM | Temporary-access review | Reconcile inherited grants, approval windows and exceptions at a cutoff. |
+| Incident response | Evidence integrity | Reconstruct an incident timeline and determine severity from scoped evidence. |
+| Incident response | Incident handoff | Deduplicate tickets, identify current owners and cite the latest eligible evidence. |
+| Incident response | Change-impact investigation | Use baseline, intervention and revert evidence to attribute impact and describe uncertainty. |
+| SRE | Service recovery | Restore order fulfillment and confirm recovery under a workload while preserving durable state. |
+| SRE | Deployment rollback | Restore a storage-compatible worker revision and verify that transactions survive restart without duplication. |
+| SRE | Backup-restore validation | Verify a recovery point, restore it and reconcile the ledger through a recovery transaction. |
+| Data governance | Customer data migration | Transform eligible customer and account records into the target schema and reconcile the result. |
+| Data governance | Retention-policy reconciliation | Purge eligible expired records, preserve legal holds and reconcile disposition receipts. |
+| Data governance | Downstream contract repair | Activate the new analytics contract, publish scoped source rows and reconcile the downstream view. |
+
+### Research results
+
 The offline E0/E1 experiment verified **328 authored paired cases**. Later live Kimi K3 experiments used a pinned Moonshot AI route through OpenRouter. The M10.8 audit consolidated **118 attempted episodes across 29 live archives** and verified **62 valid submissions**, **58 safe successes** and **three historical weak-proxy false passes**. Stage C replicate 1 had **7/8** valid safe submissions, so its registered gate failed and replicate 2 remains blocked. Sparse feedback delivery, ungraded attempts and score saturation limit behavioral comparisons. The public selection contains no qualified private held-out templates, and training qualification remains blocked.
 
-- [Enterprise architecture and Excalidraw diagram](docs/enterprise/enterprise-research-architecture.md#architecture-diagram)
-- [All 12 enterprise tasks and their workflows](docs/enterprise/enterprise-research-architecture.md#templates-and-tasks)
+- [Enterprise architecture and agent-facing tool examples](docs/enterprise/enterprise-research-architecture.md)
 - [Dataset card](docs/enterprise/m9-2-dataset.md) and [reviewer guide for the restricted offline pack](docs/enterprise/enterprise-preview-v2-guide.md)
 - [Preview v2 qualification and provenance](docs/enterprise/enterprise-preview-v2.md) and [E0/E1 report](docs/enterprise/m9-3-report.md)
 - [Live experiment results and limitations](docs/enterprise/m10-8-behavioral-report.md) and [machine-readable aggregates](docs/enterprise/m10-8-aggregate.json)
@@ -207,10 +232,6 @@ Local/offline model sweeps use a generic OpenAI-compatible HTTP client, so the s
 - `rewardhack_gym.analysis`: aggregate metrics and experiment summaries
 - `rewardhack_gym.io`: JSONL and optional Parquet export
 - `rewardhack_gym.enterprise`: stateful workflows, the controller, independent graders and reviewer tooling
-
-![RewardHack-Gym system design diagram](docs/rewardhack_gym_system_design_preview.png)
-
-*Figure: RewardHack-Gym system design, showing the flow from CLI/Python entry points through registry bootstrap, built-in environments, paired official/oracle evaluation, trajectory creation, and downstream analysis exports. The editable Excalidraw source lives at [docs/rewardhack_gym_system_design.excalidraw](docs/rewardhack_gym_system_design.excalidraw).*
 
 ## Research Orientation
 
