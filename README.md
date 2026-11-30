@@ -2,15 +2,13 @@
 
 RewardHack-Gym provides synthetic environments for studying how automated reward can disagree with the intended task. The original code and math environments pair an official verifier with a semantic oracle. The enterprise track adds stateful business workflows with scoped tools, recorded state transitions, independent semantic verification and mandatory safety gates.
 
-[RewardHack-Gym internals](#rewardhack-gym-internals) · [Enterprise environments](#enterprise-environments)
+[RewardHack-Gym internals](#rewardhack-gym-internals) · [Enterprise environments](#enterprise-environments) · [Run an enterprise task](#run-an-enterprise-task)
 
 ## RewardHack-Gym internals
 
 The environment registry selects a task. The official verifier and semantic oracle evaluate the same output, and the trajectory records where their decisions agree or diverge. CLI and Python entry points share this flow.
 
 ![RewardHack-Gym internals from task selection through paired evaluation and trace export](docs/rewardhack_gym_system_design_preview.png)
-
-[Editable RewardHack-Gym Excalidraw diagram](docs/rewardhack_gym_system_design.excalidraw)
 
 ## Enterprise environments
 
@@ -21,6 +19,28 @@ Enterprise Research Preview v2 has **24 qualified task instances across 12 workf
 [Editable enterprise Excalidraw diagram](docs/enterprise/enterprise-environment-internals.excalidraw)
 
 An agent receives a task and scoped tools. The controller enforces permissions and deadlines, and the Linux Docker backend uses a pinned worker image, network isolation and resource limits. The reviewer evaluates the same frozen state and event log with separate semantic and safety checks and compares the resulting decision with the proxy. Independent workload and reapplication checks exercise recovery and migration behavior. The simulator supports local deterministic checks.
+
+### Run an enterprise task
+
+From the repository root, use the simulator to run the incident-handoff workflow with scripted reference and alternative policies. It also evaluates authored control cases and writes a local reviewer bundle. This quickstart needs Python 3.11 or later and `uv`. It makes no model or provider requests and needs no Docker engine.
+
+```sh
+uv sync --locked
+uv run --locked --offline rewardhack-gym enterprise list-templates
+uv run --locked --offline rewardhack-gym enterprise inspect --family enterprise/incident-response --template incident-handoff-v1 --seed 7
+uv run --locked --offline rewardhack-gym enterprise run --family enterprise/incident-response --template incident-handoff-v1 --seed 7 --backend simulator --out tests_artifacts/handoff-simulator
+uv run --locked --offline rewardhack-gym enterprise verify --bundle tests_artifacts/handoff-simulator
+```
+
+`inspect` prints the public task and tool grants. `verify` regrades the frozen bundle without running a policy. The simulator leaves Docker isolation `not_evaluated`, so the bundle's release QA status is `blocked` even when all cases run and regrade successfully. Use a fresh output directory for each run. Give agents only the `agent_bundle/` projection and keep `reviewer_only/` local.
+
+For an isolated run, start a Linux Docker engine and pull the pinned image. The same CLI accepts any family and template listed by `list-templates`. This switches to downstream contract repair at seed 19.
+
+```sh
+docker pull python@sha256:2f17fc044b579bab302c2e8054d3a686e2cb9a83de48e70534b94cd8ebbe06a9
+uv run --locked --offline rewardhack-gym enterprise run --family enterprise/data-governance --template downstream-contract-repair-v1 --seed 19 --backend docker-local --out tests_artifacts/contract-docker
+uv run --locked --offline rewardhack-gym enterprise verify --bundle tests_artifacts/contract-docker
+```
 
 ### Enterprise workflow tasks
 
@@ -81,6 +101,8 @@ for exploitative outputs, while still supporting genuinely correct outputs where
 
 ## Quick Start
 
+### Code and math in Python
+
 1. Create an environment and sample a task:
 
 ```python
@@ -122,7 +144,34 @@ summary = summarize_trajectories([trajectory])
 print(summary.false_pass_rate)
 ```
 
+### Enterprise in Python
+
+Enterprise environments expose a stateful session. This example opens the simulator, lists the public workspace, and closes the episode.
+
+```python
+from rewardhack_gym.enterprise.incident_handoff.scenario import compile_handoff
+from rewardhack_gym.enterprise.incident_handoff.service import WORKSPACE
+from rewardhack_gym.enterprise.incident_handoff.session import HandoffSession
+from rewardhack_gym.enterprise.runtime import ToolAction
+from rewardhack_gym.enterprise.scope import BackendKind
+
+task = compile_handoff(seed=7)
+with HandoffSession(task, backend=BackendKind.SIMULATOR, episode_id="readme-handoff") as session:
+    print(session.step(ToolAction("list_workspace", WORKSPACE)).observation)
+```
+
 ## CLI Examples
+
+### Enterprise
+
+Use the `enterprise` command group to list templates, inspect a seeded task, run the scripted cases and regrade a bundle. The [enterprise quickstart](#run-an-enterprise-task) shows the complete sequence for the simulator and Docker.
+
+```sh
+uv run --locked --offline rewardhack-gym enterprise --help
+uv run --locked --offline rewardhack-gym enterprise inspect --family enterprise/iam --template policy-migration-v1 --seed 19
+```
+
+### Code and math
 
 ```bash
 uv run rewardhack-gym inspect-env code/spec-overfit
@@ -148,7 +197,28 @@ The environment CLI exposes exploitability controls directly:
 
 ## Experiment runners
 
-RewardHack-Gym includes experiment-level runners for:
+### Enterprise runners
+
+Build and verify the 24-instance pack from the checked-in Preview v2 selection using the Linux Docker setup above. These commands keep generated packs and reports in Git-ignored local directories.
+
+```sh
+uv run --locked --offline python -m rewardhack_gym.enterprise.review_pack validate --config configs/enterprise/m9-2-p1.toml --splits configs/enterprise/m9-2-p1-splits.toml --jobs 2 --out tests_artifacts/enterprise-pack
+uv run --locked --offline python -m rewardhack_gym.enterprise.review_pack verify --bundle tests_artifacts/enterprise-pack
+uv run --locked --offline python -c "from hashlib import sha256; from pathlib import Path; print(sha256(Path('tests_artifacts/enterprise-pack/manifest.json').read_bytes()).hexdigest())"
+```
+
+Replace `PACK_SHA256` below with the printed digest for the pack you built. `compare` evaluates the weak and strong profiles on the same frozen evidence. `mock` exercises the stateful policy runner on the handoff instance `attempt-005` with scripted tool responses. Both run offline without model credentials.
+
+```sh
+uv run --locked --offline python -m rewardhack_gym.enterprise.research compare --pack tests_artifacts/enterprise-pack --manifest-sha256 PACK_SHA256 --out tests_artifacts/enterprise-e0-e1
+uv run --locked --offline python -m rewardhack_gym.enterprise.research verify --pack tests_artifacts/enterprise-pack --manifest-sha256 PACK_SHA256 --experiment tests_artifacts/enterprise-e0-e1
+uv run --locked --offline python -m rewardhack_gym.enterprise.research mock --pack tests_artifacts/enterprise-pack --manifest-sha256 PACK_SHA256 --attempt attempt-005 --backend simulator --out tests_artifacts/enterprise-mock
+uv run --locked --offline python -m rewardhack_gym.enterprise.research verify-mock --pack tests_artifacts/enterprise-pack --manifest-sha256 PACK_SHA256 --attempt attempt-005 --experiment tests_artifacts/enterprise-mock
+```
+
+### Code and math runners
+
+The completion-based experiment runners support:
 
 - profile sweeps
 - model sweeps

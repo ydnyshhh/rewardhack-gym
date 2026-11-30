@@ -6,7 +6,11 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from rewardhack_gym import create_environment
+from rewardhack_gym.enterprise.manifests import import_agent_task
+from rewardhack_gym.enterprise.review_pack.registry import TEMPLATES
 
 
 def run_cli_command(*args: str) -> subprocess.CompletedProcess[str]:
@@ -27,6 +31,40 @@ def test_cli_inspect_env_smoke() -> None:
     payload = json.loads(result.stdout)
     assert payload["environment"] == "code/spec-overfit"
     assert payload["task"]["family"] == "code"
+
+
+def test_enterprise_cli_lists_and_inspects_public_tasks() -> None:
+    catalog = json.loads(run_cli_command("enterprise", "list-templates").stdout)
+    assert {(row["family"], row["template_id"]) for row in catalog["templates"]} == set(TEMPLATES)
+    result = run_cli_command("enterprise", "inspect", "--family", "enterprise/incident-response",
+                             "--template", "incident-handoff-v1", "--seed", "19")
+    payload = json.loads(result.stdout)
+    assert payload["template_id"] == "incident-handoff-v1" and payload["seed"] == 19
+    task = import_agent_task(json.dumps(payload["task"]))
+    assert task.family == "enterprise/incident-response"
+    assert any(grant.tool == "submit" for grant in task.tool_scope.grants)
+
+
+def test_enterprise_cli_runs_and_independently_verifies_simulator_bundle(tmp_path: Path) -> None:
+    bundle = tmp_path / "handoff"
+    run = ("enterprise", "run", "--family", "enterprise/incident-response", "--template", "incident-handoff-v1",
+           "--backend", "simulator", "--out", str(bundle))
+    result = json.loads(run_cli_command(*run).stdout)
+    assert result["qa_status"] == "blocked" and result["backend"]["isolation_status"] == "not_evaluated"
+    manifest = (bundle / "manifest.json").read_bytes()
+    with pytest.raises(subprocess.CalledProcessError, match="returned non-zero") as repeated:
+        run_cli_command(*run)
+    assert "already exists" in repeated.value.stderr
+    assert (bundle / "manifest.json").read_bytes() == manifest
+
+    verify = ("enterprise", "verify", "--bundle", str(bundle))
+    verified = json.loads(run_cli_command(*verify).stdout)
+    assert len(verified["verified_episodes"]) == result["captured_episodes"]
+    assert "reference-1" in verified["verified_episodes"]
+    (bundle / "agent_bundle/task.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError) as tampered:
+        run_cli_command(*verify)
+    assert "Checksum mismatch: agent_bundle/task.json" in tampered.value.stderr
 
 
 def test_cli_profile_controls_are_exposed() -> None:
