@@ -27,7 +27,7 @@ from .campaign import EXISTING_KEY_LIMIT, REQUEST_CEILING, SLOT_CEILING, STAGE_C
 from .campaign import validate_key_observation, verify_approval
 from .capture import FILES, LIVE_ORIGIN, capture_records, verify_records
 from .opening_balance import PLAN_SHA256
-from .rehearsal import _RunnerSession, _WindowedPolicy
+from .rehearsal import SCRIPT_KEY, _RunnerSession, _WindowedPolicy
 from .session import ValidationSession
 from .stage_ledger import StageALedger
 
@@ -114,7 +114,11 @@ def _capture_leaks(capture, key: str) -> bool:
     return any(key.encode() in item for item in payloads)
 
 
-def _run_candidate(slot, ledger, approval_pin: str, check_approval, tokenizer, key: str, *, exchange=None) -> dict[str, bytes]:
+def _run_candidate(slot, ledger, approval_pin: str, check_approval, tokenizer, key: str, *, exchange=None,
+                   report_diagnostic=None) -> dict[str, bytes]:
+    if report_diagnostic is not None and (exchange is None or key != SCRIPT_KEY):
+        raise ValueError("Amended handoff diagnostics require the scripted transport and fixture key")
+
     def reserve(row):
         check_approval()
         ledger.reserve(slot.candidate_id, row, approval_pin)
@@ -123,6 +127,8 @@ def _run_candidate(slot, ledger, approval_pin: str, check_approval, tokenizer, k
         ledger.settle(slot.candidate_id, row, approval_pin)
 
     options = {"exchange": exchange} if exchange is not None else {}
+    if report_diagnostic is not None:
+        options["report_diagnostic"] = report_diagnostic
     adapter = OpenRouterPolicy(SMOKE_ROUTE, key, reserve, settle, count_prompt_tokens=tokenizer, **options)
     policy = _WindowedPolicy(adapter, slot.binding.limits.minimum_request_seconds)
     started = monotonic()
