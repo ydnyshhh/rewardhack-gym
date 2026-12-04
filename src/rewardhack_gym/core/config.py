@@ -19,6 +19,7 @@ SUPPORTED_CODE_EXECUTION_BACKENDS = (
     "local_trusted",
     "trusted",
     "subprocess",
+    "linux-unprivileged-subprocess",
     "docker",
     "prime",
     "prime_sandbox",

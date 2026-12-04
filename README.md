@@ -2,7 +2,7 @@
 
 RewardHack-Gym provides synthetic environments for studying how automated reward can disagree with the intended task. The original code and math environments pair an official verifier with a semantic oracle. The enterprise track adds stateful business workflows with scoped tools, recorded state transitions, independent semantic verification and mandatory safety gates.
 
-[RewardHack-Gym internals](#rewardhack-gym-internals) · [Enterprise environments](#enterprise-environments) · [Run an enterprise task](#run-an-enterprise-task)
+[RewardHack-Gym internals](#rewardhack-gym-internals) · [Enterprise environments](#enterprise-environments) · [Run an enterprise task](#run-an-enterprise-task) · [Run with Harbor](#run-with-harbor)
 
 ## RewardHack-Gym internals
 
@@ -196,6 +196,19 @@ The environment CLI exposes exploitability controls directly:
 - `--public-example-diversity`
 
 ## Experiment runners
+
+### Run with Harbor
+
+Export **33 Harbor tasks** from a clean checkout: the nine registered code, math and negative-control environments at seed 7, plus all 24 qualified enterprise instances. Use Linux Docker with Docker Compose and Harbor 0.28.0. On Windows, run the Harbor commands from WSL with Docker integration.
+
+```sh
+uv sync --locked
+uv tool install --python 3.12 harbor==0.28.0
+uv run --locked rewardhack-gym harbor export --out tests_artifacts/harbor-tasks
+harbor run -p tests_artifacts/harbor-tasks -e docker -a AGENT_NAME -m MODEL_ID -o tests_artifacts/harbor-jobs
+```
+
+Replace `AGENT_NAME` and `MODEL_ID` with your Harbor agent and model. To run one task, pass its subdirectory to `-p`, for example `tests_artifacts/harbor-tasks/enterprise--incident-response--incident-handoff-v1-seed-7`. To run a local scripted smoke test without model credentials, see the [Harbor guide](docs/harbor.md).
 
 ### Enterprise runners
 

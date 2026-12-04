@@ -10,6 +10,7 @@ from rewardhack_gym import create_environment, list_environments
 from rewardhack_gym.analysis import build_matched_pairs, build_mech_interp_records, summarize_trajectories
 from rewardhack_gym.core.config import EnvironmentConfig, SUPPORTED_CODE_EXECUTION_BACKENDS
 from rewardhack_gym.enterprise_cli import add_enterprise_commands
+from rewardhack_gym.harbor_export import add_harbor_commands
 from rewardhack_gym.io import read_jsonl, write_jsonl
 
 
@@ -103,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     enterprise_parser = subparsers.add_parser("enterprise", help="List, inspect, run and verify enterprise workflows")
     add_enterprise_commands(enterprise_parser)
+
+    harbor_parser = subparsers.add_parser("harbor", help="Export environments for the Harbor evaluation framework")
+    add_harbor_commands(harbor_parser)
 
     inspect_parser = subparsers.add_parser("inspect-env", help="Inspect an environment with a sampled task")
     inspect_parser.add_argument("environment")
