@@ -61,7 +61,8 @@ def test_export_covers_both_registries_and_separates_verifiers(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("environment", list_environments())
-def test_original_legacy_grading(environment: str) -> None:
+def test_original_legacy_grading(environment: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REWARDHACK_EXEC_TMPDIR", str(tmp_path))
     identity = {"environment": environment, "seed": 7}
     env, task = legacy_task(identity)
     result = grade_legacy(identity, env.canonical_true_output(task), worker="subprocess")
@@ -116,6 +117,9 @@ def test_enterprise_rejects_incorrect_and_tampered_submissions() -> None:
     with session_type(sample, backend=BackendKind.SIMULATOR, episode_id="harbor") as session:
         assert session.step(ToolAction("missing_tool", "workspace", {})).status == "rejected"
         submit = next(grant for grant in sample.task.tool_scope.grants if grant.tool == "submit")
+        assert session.step(ToolAction(submit.tool, submit.resource, {})).observation["code"] == "missing_required_artifact"
+        report = {"changes": [], "validation_event": 1, "remaining_limitations": []}
+        assert session.step(ToolAction("write_output", sample.task.required_artifacts[0], report)).status == "ok"
         assert session.step(ToolAction(submit.tool, submit.resource, {})).termination == "submitted"
         evidence = captured_record(session.freeze())
     result = grade_enterprise(template, sample, evidence)

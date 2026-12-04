@@ -18,7 +18,7 @@ from rewardhack_gym.enterprise.docker import DOCKER_IMAGE
 from rewardhack_gym.enterprise.manifests import export_agent_task
 from rewardhack_gym.enterprise.review_pack.registry import TEMPLATES
 from rewardhack_gym.enterprise.scope import BackendKind
-from rewardhack_gym.harbor_runtime import enterprise_task, legacy_task
+from rewardhack_gym.harbor_runtime import LEGACY_SUBMISSION, WORKSPACE_CAPTURE, enterprise_task, legacy_task
 
 _PACKAGE = Path(__file__).parent
 _ENTERPRISE_SEEDS = (7, 19)
@@ -100,8 +100,8 @@ def _runtime_archive() -> bytes:
 
 
 def _task_config(identity: dict, *, enterprise: bool, agent_timeout: int) -> str:
-    source = 'source = "/capture/rewardhack-capture.json", service = "rewardhack-service"' if enterprise else (
-        'source = "/app/submission.txt"'
+    source = f'source = "{WORKSPACE_CAPTURE}", service = "rewardhack-service"' if enterprise else (
+        f'source = "{LEGACY_SUBMISSION}"'
     )
     metadata = "\n".join(f"{key} = {json.dumps(value)}" for key, value in identity.items())
     return (

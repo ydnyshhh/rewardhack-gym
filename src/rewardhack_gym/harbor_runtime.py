@@ -17,7 +17,8 @@ from rewardhack_gym.enterprise.runtime import ToolAction
 from rewardhack_gym.enterprise.scope import BackendKind
 from rewardhack_gym.enterprise.scoring import TerminationReason
 
-WORKSPACE_CAPTURE = Path("/capture/rewardhack-capture.json")
+WORKSPACE_CAPTURE = "/capture/rewardhack-capture.json"
+LEGACY_SUBMISSION = "/app/submission.txt"
 CAPTURE_TYPES = {
     "iam": "Capture",
     "incident_response": "IncidentCapture",
@@ -204,10 +205,12 @@ def main() -> None:
     command, config_path = sys.argv[1:]
     identity = load_json(Path(config_path).read_bytes())
     if command == "serve":
-        with ToolServer(("0.0.0.0", 8000), identity, WORKSPACE_CAPTURE) as service:
+        with ToolServer(("0.0.0.0", 8000), identity, Path(WORKSPACE_CAPTURE)) as service:
             service.serve_forever()
     elif command == "verify":
-        result = verify(identity, Path("/logs/artifacts/submission"))
+        # Harbor re-materializes explicit artifacts at their source paths.
+        source = WORKSPACE_CAPTURE if "template" in identity else LEGACY_SUBMISSION
+        result = verify(identity, Path(source))
         logs = Path("/logs/verifier")
         (logs / "rewardhack-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         (logs / "reward.txt").write_text(f"{result['reward']}\n", encoding="ascii")
