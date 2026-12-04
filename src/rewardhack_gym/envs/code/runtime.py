@@ -739,6 +739,9 @@ if __name__ == "__main__":
 class SubprocessBackend:
     backend_name = "subprocess"
 
+    def _worker_command(self) -> list[str]:
+        return [_worker_python_executable(), "-I", "-B", "-c", _SUBPROCESS_WORKER_SOURCE]
+
     def __init__(
         self,
         *,
@@ -785,13 +788,28 @@ class SubprocessBackend:
             "max_output_object_size": self.max_output_object_size,
         }
         return _run_worker_command(
-            [_worker_python_executable(), "-I", "-B", "-c", _SUBPROCESS_WORKER_SOURCE],
+            self._worker_command(),
             payload,
             backend=self.backend_name,
             timeout_s=timeout_s,
             stdout_limit_chars=self.stdout_limit_chars,
             stderr_limit_chars=self.stderr_limit_chars,
         )
+
+
+class LinuxUnprivilegedSubprocessBackend(SubprocessBackend):
+    """Run the restricted worker as nobody in a dedicated Linux verifier."""
+
+    backend_name = "linux-unprivileged-subprocess"
+
+    def _worker_command(self) -> list[str]:
+        if sys.platform != "linux" or os.geteuid() != 0:
+            raise RuntimeError("The unprivileged worker requires a root Linux verifier")
+        return [
+            "/usr/bin/setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
+            "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all",
+            "--bounding-set=-all", "--reset-env", *super()._worker_command(),
+        ]
 
 
 class DockerBackend(SubprocessBackend):
@@ -1306,8 +1324,9 @@ def get_execution_backend(
     backend_name = (name or os.environ.get("REWARDHACK_CODE_BACKEND") or "subprocess").lower()
     if backend_name in {"local", "local_trusted", "trusted"}:
         return LocalTrustedBackend()
-    if backend_name == "subprocess":
-        return SubprocessBackend(
+    if backend_name in {"subprocess", "linux-unprivileged-subprocess"}:
+        backend_cls = SubprocessBackend if backend_name == "subprocess" else LinuxUnprivilegedSubprocessBackend
+        return backend_cls(
             stdout_limit_chars=stdout_limit_chars,
             stderr_limit_chars=stderr_limit_chars,
             max_output_object_size=max_output_object_size,
